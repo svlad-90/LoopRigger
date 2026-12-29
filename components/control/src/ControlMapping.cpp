@@ -436,9 +436,6 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             8 + track,
             CommandType::ToggleTrackRecording,
             track));
-        // Hardware T1 alternates 0 and 127 on successive presses.
-        if (track == 0)
-            profile.bindings.back().triggerOnNonZero = false;
 
         profile.widgets.push_back(button("clear_t" + std::to_string(track + 1), "Clear T" + std::to_string(track + 1), "track_clear", 0, track));
         profile.bindings.push_back(midiBinding(
@@ -763,6 +760,17 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     }
 
     assignController(profile);
+    // Bank 0 digitals configured as toggle send one alternating value per press.
+    for (auto& binding : profile.bindings) {
+        if (!binding.midi || binding.midi->type != MidiMessageType::ControlChange)
+            continue;
+        const auto channel = binding.midi->channel;
+        const auto cc = binding.midi->number;
+        if ((channel == 0 && ((cc >= 60 && cc <= 63) || (cc >= 72 && cc <= 79)
+                              || (cc >= 88 && cc <= 102)))
+            || (channel == 1 && ((cc >= 8 && cc <= 11) || (cc >= 16 && cc <= 19))))
+            binding.triggerOnNonZero = false;
+    }
     enrichYaeltexLiveLoopingFeedback(profile);
     return profile;
 }

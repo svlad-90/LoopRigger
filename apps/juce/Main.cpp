@@ -1157,22 +1157,6 @@ private:
         return oneBasedIndex >= 1 && oneBasedIndex <= limit && value == oneBasedIndex - 1;
     }
 
-    int displayedSampleLengthBars() const
-    {
-        const auto& state = engine_.state();
-        const auto& tracks = state.loopers[state.selectedLooper].tracks;
-        const auto selected = std::find_if(tracks.begin(), tracks.end(), [](const auto& track) {
-            return track.selected;
-        });
-        if (selected != tracks.end()) {
-            return selected->sampleLengthBars;
-        }
-
-        const auto active = std::find_if(tracks.begin(), tracks.end(), [](const auto& track) {
-            return track.state != loop_rigger::core::TrackState::Empty;
-        });
-        return active != tracks.end() ? active->sampleLengthBars : state.selectedSampleLengthBars;
-    }
 
     bool isEngineActive(const Control& control) const
     {
@@ -1205,7 +1189,7 @@ private:
             });
         }
         if (const auto length = suffixNumber(id, "sample_length_"); length > 0) {
-            return displayedSampleLengthBars() == length;
+            return state.selectedSampleLengthBars == length;
         }
         if (const auto clock = suffixNumber(id, "top_grid_"); clock > 0) {
             return indexMatches(state.yaeltex.selectedClockDivision, clock, loop_rigger::core::kClockDivisions);

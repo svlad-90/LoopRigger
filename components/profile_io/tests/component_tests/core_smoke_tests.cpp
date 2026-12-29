@@ -191,6 +191,13 @@ void testTrackRecordingUsesSelectedLengthUntilStopped()
 void testSampleLengthSelectionDoesNotResizeRecordedTracks()
 {
     LiveLoopingEngine engine;
+    const MidiMapper mapper(makeYaeltexLiveLoopingProfile());
+    for (int i = 0; i < 8; ++i) {
+        const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, 72 + i, 0});
+        if (cmd)
+            engine.handle(*cmd);
+        expect(cmd && engine.state().selectedSampleLengthBars == (1 << i), "Length CC must select its bar count");
+    }
 
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 0));
     engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 4));
@@ -324,9 +331,40 @@ void testKaossPadMapping()
     expect(mappedSynthHold->inputTarget == InputTarget::Synth, "synth hold widget should target synth input");
 }
 
+void checkYaeltexButtons(const MidiMapper& mapper)
+{
+    std::set<std::tuple<int, int, int>> addresses;
+    for (const auto& widget : mapper.profile().widgets) {
+        if (widget.type != loop_rigger::control::WidgetType::Button)
+            continue;
+        for (const auto& binding : mapper.profile().bindings) {
+            if (binding.widgetId != widget.id || !binding.midi)
+                continue;
+            const auto& midi = *binding.midi;
+            expect(addresses.emplace(static_cast<int>(midi.type), midi.channel, midi.number).second,
+                   "Duplicate button address: " + widget.id);
+            const bool alternating = widget.id.rfind("record_t", 0) == 0 || widget.id.rfind("select_t", 0) == 0
+                || widget.id.rfind("looper_", 0) == 0 || widget.id.rfind("sample_length_", 0) == 0
+                || widget.id.rfind("center_fx_slot_", 0) == 0 || widget.id.rfind("center_fx_bank_", 0) == 0;
+            for (int value : {127, 0, 127, 0}) {
+                const loop_rigger::control::MidiEvent event{midi.type, midi.channel, midi.number, value};
+                expect(mapper.hasMidiBinding(event), "Unknown button: " + widget.id);
+                const auto cmd = mapper.mapMidi(event);
+                expect(cmd.has_value() == (alternating || value != 0), "Incorrect zero handling: " + widget.id);
+                if (cmd)
+                    expect(cmd->type == binding.command.type && cmd->index == binding.command.index,
+                           "Wrong button target: " + widget.id);
+            }
+        }
+    }
+    // Profile enrichment adds Extra/Clear L (CC 39) to the 113 JSON addresses.
+    expect(addresses.size() == 114, "Yaeltex button count: " + std::to_string(addresses.size()));
+}
+
 void testYaeltexMapping()
 {
     const MidiMapper mapper(makeYaeltexLiveLoopingProfile());
+    checkYaeltexButtons(mapper);
     expect(!mapper.profile().widgets.empty(), "Yaeltex profile should expose widgets");
     expect(mapper.profile().widgets.front().group == "looper_select", "Yaeltex widgets should carry layout groups");
 
@@ -342,9 +380,11 @@ void testYaeltexMapping()
     expect(mappedLength->index == 8, "CC 75 should map to 8 bars");
 
     const auto mappedRecord = mapper.mapMidi({MidiMessageType::ControlChange, 1, 8, 127});
-    for (int value : {0, 127, 0, 127}) {
-        const auto press = mapper.mapMidi({MidiMessageType::ControlChange, 1, 8, value});
-        expect(press && press->type == CommandType::ToggleTrackRecording && press->index == 0, "T1 alternating presses must each toggle recording");
+    for (int track = 0; track < 4; ++track) {
+        for (int value : {0, 127, 0, 127}) {
+            const auto press = mapper.mapMidi({MidiMessageType::ControlChange, 1, 8 + track, value});
+            expect(press && press->type == CommandType::ToggleTrackRecording && press->index == track, "Each record press must toggle its track");
+        }
     }
     expect(mappedRecord.has_value(), "Yaeltex record CC should map to a command");
     expect(mappedRecord->type == CommandType::ToggleTrackRecording, "Yaeltex record CC should toggle recording");
@@ -976,6 +1016,7 @@ void testJsonProfileLoading()
     expect(mappedSynthFxFader->value == 0.5F, "JSON synth fader should use event value");
 
     const MidiMapper yaeltexMapper(loadControllerProfileFromFile(profilePath("yaeltex_livelooping.json")));
+    checkYaeltexButtons(yaeltexMapper);
     const auto mappedLength = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 75, 127});
     expect(mappedLength.has_value(), "JSON Yaeltex profile should map sample length CC");
     expect(mappedLength->controller == ControllerId::Yaeltex, "JSON Yaeltex command should carry Yaeltex controller id");
@@ -983,8 +1024,12 @@ void testJsonProfileLoading()
     expect(mappedLength->index == 8, "JSON Yaeltex CC 75 should map to 8 bars");
 
     const auto mappedRecord = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 1, 9, 127});
-    const auto zeroPress = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 1, 8, 0});
-    expect(zeroPress && zeroPress->type == CommandType::ToggleTrackRecording && zeroPress->index == 0, "JSON T1 must accept zero presses");
+    for (int track = 0; track < 4; ++track) {
+        for (int value : {0, 127, 0, 127}) {
+            const auto press = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 1, 8 + track, value});
+            expect(press && press->type == CommandType::ToggleTrackRecording && press->index == track, "JSON record press must toggle its track");
+        }
+    }
     expect(mappedRecord.has_value(), "JSON Yaeltex profile should map track record CC");
     expect(mappedRecord->type == CommandType::ToggleTrackRecording, "JSON Yaeltex record CC should toggle recording");
     expect(mappedRecord->index == 1, "JSON Yaeltex CC 9 on channel 1 should map to track 2");

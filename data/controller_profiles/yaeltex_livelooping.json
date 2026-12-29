@@ -1363,6 +1363,7 @@
   "bindings": [
     {
       "widgetId": "looper_1",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1375,6 +1376,7 @@
     },
     {
       "widgetId": "looper_2",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1387,6 +1389,7 @@
     },
     {
       "widgetId": "looper_3",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1399,6 +1402,7 @@
     },
     {
       "widgetId": "looper_4",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1411,6 +1415,7 @@
     },
     {
       "widgetId": "sample_length_1",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1423,6 +1428,7 @@
     },
     {
       "widgetId": "sample_length_2",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1435,6 +1441,7 @@
     },
     {
       "widgetId": "sample_length_4",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1447,6 +1454,7 @@
     },
     {
       "widgetId": "sample_length_8",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1459,6 +1467,7 @@
     },
     {
       "widgetId": "sample_length_16",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1471,6 +1480,7 @@
     },
     {
       "widgetId": "sample_length_32",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1483,6 +1493,7 @@
     },
     {
       "widgetId": "sample_length_64",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1495,6 +1506,7 @@
     },
     {
       "widgetId": "sample_length_128",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 0,
@@ -1560,6 +1572,7 @@
     },
     {
       "widgetId": "record_t2",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 1,
@@ -1612,6 +1625,7 @@
     },
     {
       "widgetId": "record_t3",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 1,
@@ -1664,6 +1678,7 @@
     },
     {
       "widgetId": "record_t4",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 1,
@@ -1858,6 +1873,7 @@
     },
     {
       "widgetId": "center_fx_slot_1",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 0
@@ -1870,6 +1886,7 @@
     },
     {
       "widgetId": "center_fx_slot_2",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 1
@@ -1882,6 +1899,7 @@
     },
     {
       "widgetId": "center_fx_slot_3",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 2
@@ -1894,6 +1912,7 @@
     },
     {
       "widgetId": "center_fx_slot_4",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 3
@@ -1906,6 +1925,7 @@
     },
     {
       "widgetId": "center_fx_slot_5",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 4
@@ -1918,6 +1938,7 @@
     },
     {
       "widgetId": "center_fx_slot_6",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 5
@@ -1930,6 +1951,7 @@
     },
     {
       "widgetId": "center_fx_slot_7",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 6
@@ -1942,6 +1964,7 @@
     },
     {
       "widgetId": "center_fx_slot_8",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 7
@@ -1954,6 +1977,7 @@
     },
     {
       "widgetId": "center_fx_slot_9",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 8
@@ -1966,6 +1990,7 @@
     },
     {
       "widgetId": "center_fx_slot_10",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_slot",
         "index": 9
@@ -1978,6 +2003,7 @@
     },
     {
       "widgetId": "center_fx_bank_1",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_bank",
         "index": 0
@@ -1990,6 +2016,7 @@
     },
     {
       "widgetId": "center_fx_bank_2",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_bank",
         "index": 1
@@ -2002,6 +2029,7 @@
     },
     {
       "widgetId": "center_fx_bank_3",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_bank",
         "index": 2
@@ -2014,6 +2042,7 @@
     },
     {
       "widgetId": "center_fx_bank_4",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_bank",
         "index": 3
@@ -2026,6 +2055,7 @@
     },
     {
       "widgetId": "center_fx_bank_5",
+      "triggerOnNonZero": false,
       "command": {
         "type": "select_center_fx_bank",
         "index": 4
@@ -2386,6 +2416,7 @@
     },
     {
       "widgetId": "select_t1",
+      "triggerOnNonZero": false,
       "command": {
         "type": "toggle_track_selection",
         "index": 0
@@ -2412,6 +2443,7 @@
     },
     {
       "widgetId": "select_t2",
+      "triggerOnNonZero": false,
       "command": {
         "type": "toggle_track_selection",
         "index": 1
@@ -2438,6 +2470,7 @@
     },
     {
       "widgetId": "select_t3",
+      "triggerOnNonZero": false,
       "command": {
         "type": "toggle_track_selection",
         "index": 2
@@ -2464,6 +2497,7 @@
     },
     {
       "widgetId": "select_t4",
+      "triggerOnNonZero": false,
       "command": {
         "type": "toggle_track_selection",
         "index": 3
