@@ -124,7 +124,7 @@ struct MasterState {
 };
 
 struct YaeltexSurfaceState {
-    int selectedClockDivision = 2;
+    int selectedClockDivision = -1;
     std::array<float, kTopFxParameters> topFxParameters{};
     int selectedRemixerMode = 0;
     int selectedAnimationSlot = 0;
@@ -143,7 +143,7 @@ struct EngineState {
     MasterState master;
     YaeltexSurfaceState yaeltex;
     int selectedLooper = 0;
-    int selectedSampleLengthBars = 4;
+    double selectedSampleLengthBars = 1;
     ResampleMode resampleMode = ResampleMode::Off;
     std::vector<std::string> eventLog;
 };

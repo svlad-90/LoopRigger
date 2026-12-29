@@ -72,32 +72,88 @@
       "label": "16",
       "type": "button",
       "group": "sample_length",
-      "row": 1,
-      "column": 0
+      "row": 0,
+      "column": 4
     },
     {
       "id": "sample_length_32",
       "label": "32",
       "type": "button",
       "group": "sample_length",
-      "row": 1,
-      "column": 1
+      "row": 0,
+      "column": 5
     },
     {
       "id": "sample_length_64",
       "label": "64",
       "type": "button",
       "group": "sample_length",
-      "row": 1,
-      "column": 2
+      "row": 0,
+      "column": 6
     },
     {
       "id": "sample_length_128",
       "label": "128",
       "type": "button",
       "group": "sample_length",
+      "row": 0,
+      "column": 7
+    },
+    {
+      "id": "fraction_1",
+      "label": "1/2",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 0
+    },
+    {
+      "id": "fraction_2",
+      "label": "1/4",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 1
+    },
+    {
+      "id": "fraction_3",
+      "label": "1/8",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 2
+    },
+    {
+      "id": "fraction_4",
+      "label": "1/16",
+      "type": "button",
+      "group": "sample_length",
       "row": 1,
       "column": 3
+    },
+    {
+      "id": "fraction_5",
+      "label": "1/32",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 4
+    },
+    {
+      "id": "fraction_6",
+      "label": "1/64",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 5
+    },
+    {
+      "id": "length_extra",
+      "label": "Extra",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 6
     },
     {
       "id": "record_t1",
@@ -229,19 +285,27 @@
     },
     {
       "id": "transport_stop",
-      "label": "Stop",
-      "type": "button",
-      "group": "session",
-      "row": 0,
-      "column": 2
-    },
-    {
-      "id": "restart_all_loopers",
-      "label": "Restart all",
+      "label": "Stop Rec",
       "type": "button",
       "group": "session",
       "row": 0,
       "column": 3
+    },
+    {
+      "id": "restart_all_loopers",
+      "label": "Restart",
+      "type": "button",
+      "group": "sample_length",
+      "row": 1,
+      "column": 7
+    },
+    {
+      "id": "record_seq",
+      "label": "Record Ses.",
+      "type": "button",
+      "group": "session",
+      "row": 0,
+      "column": 2
     },
     {
       "id": "routing_mic",
@@ -426,6 +490,14 @@
       "group": "center_fx_bank",
       "row": 1,
       "column": 1
+    },
+    {
+      "id": "fx_manual",
+      "label": "Manual",
+      "type": "button",
+      "group": "center_fx_bank",
+      "row": 1,
+      "column": 2
     },
     {
       "id": "center_fx_dry_wet",
@@ -1518,6 +1590,84 @@
       }
     },
     {
+      "widgetId": "fraction_1",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 80
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 0
+      }
+    },
+    {
+      "widgetId": "fraction_2",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 81
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 1
+      }
+    },
+    {
+      "widgetId": "fraction_3",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 82
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 2
+      }
+    },
+    {
+      "widgetId": "fraction_4",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 83
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 3
+      }
+    },
+    {
+      "widgetId": "fraction_5",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 84
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 4
+      }
+    },
+    {
+      "widgetId": "fraction_6",
+      "triggerOnNonZero": false,
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 85
+      },
+      "command": {
+        "type": "select_fractional_length",
+        "index": 5
+      }
+    },
+    {
       "widgetId": "record_t1",
       "triggerOnNonZero": false,
       "midi": {
@@ -1765,8 +1915,13 @@
     },
     {
       "widgetId": "transport_stop",
+      "midi": {
+        "type": "control_change",
+        "channel": 0,
+        "number": 35
+      },
       "command": {
-        "type": "stop_transport"
+        "type": "stop_recording"
       }
     },
     {
@@ -2245,7 +2400,7 @@
       "midi": {
         "type": "control_change",
         "channel": 0,
-        "number": 10
+        "number": 9
       }
     },
     {
@@ -2259,7 +2414,7 @@
       "midi": {
         "type": "control_change",
         "channel": 0,
-        "number": 14
+        "number": 13
       }
     },
     {
@@ -2273,7 +2428,7 @@
       "midi": {
         "type": "control_change",
         "channel": 0,
-        "number": 9
+        "number": 10
       }
     },
     {
@@ -2287,7 +2442,7 @@
       "midi": {
         "type": "control_change",
         "channel": 0,
-        "number": 13
+        "number": 14
       }
     },
     {

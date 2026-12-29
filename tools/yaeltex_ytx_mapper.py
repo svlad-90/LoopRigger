@@ -75,6 +75,7 @@ def mappings() -> list[HardwareMapping]:
 
     digital("transport_start", "start_transport", 0, 32)
     digital("reset_all", "reset_all", 0, 33)
+    digital("transport_stop", "stop_recording", 0, 35)
 
     for index in range(4):
         digital(f"looper_{index + 1}", "select_looper", 0, 60 + index)
@@ -89,6 +90,9 @@ def mappings() -> list[HardwareMapping]:
 
     for offset, length in enumerate((1, 2, 4, 8, 16, 32, 64, 128)):
         digital(f"sample_length_{length}", "select_sample_length", 0, 72 + offset)
+
+    for offset in range(6):
+        digital(f"fraction_{offset + 1}", "select_fractional_length", 0, 80 + offset)
 
     for offset in range(8):
         digital(f"top_grid_{offset + 1}", "select_clock_division", 0, 36 + offset)
@@ -126,12 +130,12 @@ def mappings() -> list[HardwareMapping]:
 
     master = (
         ("master_tempo", 8),
-        ("master_output_volume", 9),
-        ("master_volume", 10),
+        ("master_volume", 9),
+        ("master_output_volume", 10),
         ("master_pan", 11),
         ("master_pitch_shift", 12),
-        ("master_distortion", 13),
-        ("master_pitch_dry_wet", 14),
+        ("master_pitch_dry_wet", 13),
+        ("master_distortion", 14),
         ("master_distortion_dry_wet", 15),
     )
     for widget_id, cc in master:

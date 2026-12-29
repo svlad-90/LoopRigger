@@ -133,7 +133,7 @@
       "variant": "panel_line",
       "bounds": {
         "x": 82,
-        "y": 470,
+        "y": 433,
         "width": 1356,
         "height": 0
       }
@@ -170,9 +170,9 @@
       "label": "4",
       "bounds": {
         "x": 1051,
-        "y": 76,
+        "y": 66,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_1",
       "group": "clock_division"
@@ -185,9 +185,9 @@
       "label": "2",
       "bounds": {
         "x": 1157,
-        "y": 76,
+        "y": 66,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_2",
       "group": "clock_division"
@@ -200,9 +200,9 @@
       "label": "1",
       "bounds": {
         "x": 1263,
-        "y": 76,
+        "y": 66,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_3",
       "group": "clock_division"
@@ -215,9 +215,9 @@
       "label": "1/2",
       "bounds": {
         "x": 1369,
-        "y": 76,
+        "y": 66,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_4",
       "group": "clock_division"
@@ -230,9 +230,9 @@
       "label": "1/4",
       "bounds": {
         "x": 1051,
-        "y": 126,
+        "y": 117,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_5",
       "group": "clock_division"
@@ -245,9 +245,9 @@
       "label": "1/8",
       "bounds": {
         "x": 1157,
-        "y": 126,
+        "y": 117,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_6",
       "group": "clock_division"
@@ -260,9 +260,9 @@
       "label": "1/16",
       "bounds": {
         "x": 1263,
-        "y": 126,
+        "y": 117,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_7",
       "group": "clock_division"
@@ -275,9 +275,9 @@
       "label": "1/32",
       "bounds": {
         "x": 1369,
-        "y": 126,
+        "y": 117,
         "width": 54,
-        "height": 30
+        "height": 38
       },
       "widgetId": "top_grid_8",
       "group": "clock_division"
@@ -289,12 +289,27 @@
       "variant": "interactive_button",
       "label": "Restart",
       "widgetId": "restart_all_loopers",
+      "group": "sample_length",
+      "bounds": {
+        "x": 451,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "record_seq",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "Record Ses.",
+      "widgetId": "record_seq",
       "group": "session",
       "bounds": {
-        "x": 569,
-        "y": 112,
+        "x": 777,
+        "y": 99,
         "width": 66,
-        "height": 52
+        "height": 65
       }
     },
     {
@@ -307,9 +322,9 @@
       "group": "session",
       "bounds": {
         "x": 673,
-        "y": 112,
+        "y": 99,
         "width": 66,
-        "height": 52
+        "height": 65
       }
     },
     {
@@ -321,10 +336,10 @@
       "widgetId": "transport_start",
       "group": "session",
       "bounds": {
-        "x": 777,
-        "y": 112,
+        "x": 569,
+        "y": 99,
         "width": 66,
-        "height": 52
+        "height": 65
       }
     },
     {
@@ -332,14 +347,14 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Stop",
+      "label": "Stop Rec",
       "widgetId": "transport_stop",
       "group": "session",
       "bounds": {
         "x": 881,
-        "y": 112,
+        "y": 99,
         "width": 66,
-        "height": 52
+        "height": 65
       }
     },
     {
@@ -1048,6 +1063,21 @@
       }
     },
     {
+      "id": "fx_manual",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "Manual",
+      "widgetId": "fx_manual",
+      "group": "center_fx_bank",
+      "bounds": {
+        "x": 938,
+        "y": 490,
+        "width": 44,
+        "height": 30
+      }
+    },
+    {
       "id": "center_fx_joystick_1",
       "role": "widget",
       "shape": "joystick",
@@ -1087,7 +1117,7 @@
       "group": "looper_select",
       "bounds": {
         "x": 112,
-        "y": 360,
+        "y": 350,
         "width": 76,
         "height": 64
       }
@@ -1102,7 +1132,7 @@
       "group": "looper_select",
       "bounds": {
         "x": 212,
-        "y": 360,
+        "y": 350,
         "width": 76,
         "height": 64
       }
@@ -1117,7 +1147,7 @@
       "group": "looper_select",
       "bounds": {
         "x": 312,
-        "y": 360,
+        "y": 350,
         "width": 76,
         "height": 64
       }
@@ -1132,7 +1162,7 @@
       "group": "looper_select",
       "bounds": {
         "x": 412,
-        "y": 360,
+        "y": 350,
         "width": 76,
         "height": 64
       }
@@ -1146,9 +1176,9 @@
       "widgetId": "sample_length_1",
       "group": "sample_length",
       "bounds": {
-        "x": 112,
-        "y": 462,
-        "width": 76,
+        "x": 108,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1161,9 +1191,9 @@
       "widgetId": "sample_length_2",
       "group": "sample_length",
       "bounds": {
-        "x": 212,
-        "y": 462,
-        "width": 76,
+        "x": 157,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1176,9 +1206,9 @@
       "widgetId": "sample_length_4",
       "group": "sample_length",
       "bounds": {
-        "x": 312,
-        "y": 462,
-        "width": 76,
+        "x": 206,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1191,9 +1221,9 @@
       "widgetId": "sample_length_8",
       "group": "sample_length",
       "bounds": {
-        "x": 412,
-        "y": 462,
-        "width": 76,
+        "x": 255,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1206,9 +1236,9 @@
       "widgetId": "sample_length_16",
       "group": "sample_length",
       "bounds": {
-        "x": 112,
-        "y": 516,
-        "width": 76,
+        "x": 304,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1221,9 +1251,9 @@
       "widgetId": "sample_length_32",
       "group": "sample_length",
       "bounds": {
-        "x": 212,
-        "y": 516,
-        "width": 76,
+        "x": 353,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1236,9 +1266,9 @@
       "widgetId": "sample_length_64",
       "group": "sample_length",
       "bounds": {
-        "x": 312,
-        "y": 516,
-        "width": 76,
+        "x": 402,
+        "y": 447,
+        "width": 40,
         "height": 40
       }
     },
@@ -1251,9 +1281,114 @@
       "widgetId": "sample_length_128",
       "group": "sample_length",
       "bounds": {
-        "x": 412,
-        "y": 516,
-        "width": 76,
+        "x": 451,
+        "y": 447,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_1",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/2",
+      "widgetId": "fraction_1",
+      "group": "sample_length",
+      "bounds": {
+        "x": 108,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_2",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/4",
+      "widgetId": "fraction_2",
+      "group": "sample_length",
+      "bounds": {
+        "x": 157,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_3",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/8",
+      "widgetId": "fraction_3",
+      "group": "sample_length",
+      "bounds": {
+        "x": 206,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_4",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/16",
+      "widgetId": "fraction_4",
+      "group": "sample_length",
+      "bounds": {
+        "x": 255,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_5",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/32",
+      "widgetId": "fraction_5",
+      "group": "sample_length",
+      "bounds": {
+        "x": 304,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "fraction_6",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "1/64",
+      "widgetId": "fraction_6",
+      "group": "sample_length",
+      "bounds": {
+        "x": 353,
+        "y": 498,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": "length_extra",
+      "role": "widget",
+      "shape": "round_rect",
+      "variant": "interactive_button",
+      "label": "Extra",
+      "widgetId": "length_extra",
+      "group": "sample_length",
+      "bounds": {
+        "x": 402,
+        "y": 498,
+        "width": 40,
         "height": 40
       }
     },
@@ -1267,7 +1402,7 @@
       "group": "track_record",
       "bounds": {
         "x": 112,
-        "y": 560,
+        "y": 562,
         "width": 76,
         "height": 54
       }
@@ -1282,7 +1417,7 @@
       "group": "track_record",
       "bounds": {
         "x": 212,
-        "y": 560,
+        "y": 562,
         "width": 76,
         "height": 54
       }
@@ -1297,7 +1432,7 @@
       "group": "track_record",
       "bounds": {
         "x": 312,
-        "y": 560,
+        "y": 562,
         "width": 76,
         "height": 54
       }
@@ -1312,7 +1447,7 @@
       "group": "track_record",
       "bounds": {
         "x": 412,
-        "y": 560,
+        "y": 562,
         "width": 76,
         "height": 54
       }
@@ -2076,10 +2211,10 @@
       "widgetId": "sampler_slot_1",
       "group": "sampler",
       "bounds": {
-        "x": 1064,
-        "y": 820,
-        "width": 52,
-        "height": 52
+        "x": 1045,
+        "y": 808,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2091,10 +2226,10 @@
       "widgetId": "sampler_slot_2",
       "group": "sampler",
       "bounds": {
-        "x": 1139,
-        "y": 820,
-        "width": 52,
-        "height": 52
+        "x": 1143,
+        "y": 808,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2106,10 +2241,10 @@
       "widgetId": "sampler_slot_3",
       "group": "sampler",
       "bounds": {
-        "x": 1214,
-        "y": 820,
-        "width": 52,
-        "height": 52
+        "x": 1241,
+        "y": 808,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2121,10 +2256,10 @@
       "widgetId": "sampler_slot_4",
       "group": "sampler",
       "bounds": {
-        "x": 1289,
-        "y": 820,
-        "width": 52,
-        "height": 52
+        "x": 1339,
+        "y": 808,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2136,10 +2271,10 @@
       "widgetId": "sampler_slot_5",
       "group": "sampler",
       "bounds": {
-        "x": 1064,
-        "y": 888,
-        "width": 52,
-        "height": 52
+        "x": 1045,
+        "y": 907,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2151,10 +2286,10 @@
       "widgetId": "sampler_slot_6",
       "group": "sampler",
       "bounds": {
-        "x": 1139,
-        "y": 888,
-        "width": 52,
-        "height": 52
+        "x": 1143,
+        "y": 907,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2166,10 +2301,10 @@
       "widgetId": "sampler_slot_7",
       "group": "sampler",
       "bounds": {
-        "x": 1214,
-        "y": 888,
-        "width": 52,
-        "height": 52
+        "x": 1241,
+        "y": 907,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2181,10 +2316,10 @@
       "widgetId": "sampler_slot_8",
       "group": "sampler",
       "bounds": {
-        "x": 1289,
-        "y": 888,
-        "width": 52,
-        "height": 52
+        "x": 1339,
+        "y": 907,
+        "width": 88,
+        "height": 88
       }
     },
     {
@@ -2197,7 +2332,7 @@
         "x": 112,
         "y": 700,
         "width": 76,
-        "height": 28
+        "height": 34
       },
       "widgetId": "select_t1",
       "group": "track_select"
@@ -2212,7 +2347,7 @@
         "x": 212,
         "y": 700,
         "width": 76,
-        "height": 28
+        "height": 34
       },
       "widgetId": "select_t2",
       "group": "track_select"
@@ -2227,7 +2362,7 @@
         "x": 312,
         "y": 700,
         "width": 76,
-        "height": 28
+        "height": 34
       },
       "widgetId": "select_t3",
       "group": "track_select"
@@ -2242,7 +2377,7 @@
         "x": 412,
         "y": 700,
         "width": 76,
-        "height": 28
+        "height": 34
       },
       "widgetId": "select_t4",
       "group": "track_select"

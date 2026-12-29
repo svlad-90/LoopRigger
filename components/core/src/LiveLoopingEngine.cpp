@@ -90,7 +90,12 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     }
     case CommandType::SelectClockDivision:
         state_.yaeltex.selectedClockDivision = clampIndex(command.index, kClockDivisions);
-        appendEvent("clock division selected: " + std::to_string(state_.yaeltex.selectedClockDivision + 1));
+        break;
+    case CommandType::SelectFractionalLength:
+        if (recordingBarsForGrid(command.index) == 0.0)
+            break;
+        state_.selectedSampleLengthBars = recordingBarsForGrid(command.index);
+        appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBars) + " bars");
         break;
     case CommandType::SetTempo:
         state_.transport.bpm = clampTempo(commandTempo(command.value));
@@ -110,7 +115,7 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     }
     case CommandType::SelectSampleLength: {
-        state_.selectedSampleLengthBars = std::max(1, command.index);
+        state_.selectedSampleLengthBars = std::max(1, command.index) / kBeatsPerBar;
         appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBars) + " bars");
         break;
     }
@@ -193,6 +198,11 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::StartTransport:
         state_.transport.playing = true;
         appendEvent("transport started");
+        break;
+    case CommandType::StopRecording:
+        stopOtherRecordings(-1, -1);
+        state_.resampleMode = ResampleMode::Off;
+        appendEvent("recording stopped");
         break;
     case CommandType::StopTransport:
         state_.transport.playing = false;

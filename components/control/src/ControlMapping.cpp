@@ -388,7 +388,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
 
     const int lengths[] = {1, 2, 4, 8, 16, 32, 64, 128};
     for (int i = 0; i < 8; ++i) {
-        profile.widgets.push_back(button("sample_length_" + std::to_string(lengths[i]), std::to_string(lengths[i]), "sample_length", i / 4, i % 4));
+        profile.widgets.push_back(button("sample_length_" + std::to_string(lengths[i]), std::to_string(lengths[i]), "sample_length", 0, i));
         profile.bindings.push_back(midiBinding(
             "sample_length_" + std::to_string(lengths[i]),
             MidiMessageType::ControlChange,
@@ -398,6 +398,12 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             lengths[i]));
     }
 
+    for (int i = 0; i < 6; ++i) {
+        const auto id = "fraction_" + std::to_string(i + 1);
+        profile.widgets.push_back(button(id, "1/" + std::to_string(2 << i), "sample_length", 1, i));
+        profile.bindings.push_back(midiBinding(id, MidiMessageType::ControlChange, 0, 80 + i, CommandType::SelectFractionalLength, i));
+    }
+    profile.widgets.push_back(button("length_extra", "Extra", "sample_length", 1, 6));
     const char* clockDivisionLabels[] = {"4", "2", "1", "1/2", "1/4", "1/8", "1/16", "1/32"};
     for (int i = 0; i < 8; ++i) {
         profile.widgets.push_back(button("top_grid_" + std::to_string(i + 1), clockDivisionLabels[i], "clock_division", i / 4, i % 4));
@@ -506,10 +512,11 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     profile.widgets.push_back(button("transport_start", "Start", "session", 0, 0));
     profile.bindings.push_back(midiBinding("transport_start", MidiMessageType::ControlChange, 0, 32, CommandType::StartTransport));
 
-    profile.widgets.push_back(button("transport_stop", "Stop", "session", 0, 2));
-    profile.bindings.push_back(widgetBinding("transport_stop", CommandType::StopTransport));
+    profile.widgets.push_back(button("record_seq", "Record Ses.", "session", 0, 2));
+    profile.widgets.push_back(button("transport_stop", "Stop Rec", "session", 0, 3));
+    profile.bindings.push_back(midiBinding("transport_stop", MidiMessageType::ControlChange, 0, 35, CommandType::StopRecording));
 
-    profile.widgets.push_back(button("restart_all_loopers", "Restart all", "session", 0, 3));
+    profile.widgets.push_back(button("restart_all_loopers", "Restart", "sample_length", 1, 7));
     profile.bindings.push_back(widgetBinding("restart_all_loopers", CommandType::RestartAllLoopers));
 
     const char* routingSourceIds[] = {
@@ -557,6 +564,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             slot));
     }
 
+    profile.widgets.push_back(button("fx_manual", "Manual", "center_fx_bank", 1, 2));
     for (int bank = 0; bank < 5; ++bank) {
         profile.widgets.push_back(button("center_fx_bank_" + std::to_string(bank + 1), "B" + std::to_string(bank + 1), "center_fx_bank", bank / 3, bank % 3));
         const auto midiNumber = bank < 3 ? 93 + bank : 101 + (bank - 3);
@@ -733,7 +741,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
         "Pan",
         "Dist dry/wet",
     };
-    const int masterParameterMidiNumbers[] = {8, 12, 10, 14, 9, 13, 11, 15};
+    const int masterParameterMidiNumbers[] = {8, 12, 9, 13, 10, 14, 11, 15};
     for (int parameter = 0; parameter < 8; ++parameter) {
         profile.widgets.push_back(knob(masterParameterIds[parameter], masterParameterLabels[parameter], "master_parameter", parameter / 2, parameter % 2));
         const auto commandType = parameter == 0 ? CommandType::SetTempo : CommandType::SetMasterParameter;
@@ -766,7 +774,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             continue;
         const auto channel = binding.midi->channel;
         const auto cc = binding.midi->number;
-        if ((channel == 0 && ((cc >= 60 && cc <= 63) || (cc >= 72 && cc <= 79)
+        if ((channel == 0 && ((cc >= 60 && cc <= 63) || (cc >= 72 && cc <= 85)
                               || (cc >= 88 && cc <= 102)))
             || (channel == 1 && ((cc >= 8 && cc <= 11) || (cc >= 16 && cc <= 19))))
             binding.triggerOnNonZero = false;
@@ -798,7 +806,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
     playingPalette.red = 1;
 
     setFeedbackRange(profile, "looper_", 4, 0, 60, FeedbackRole::Looper, playingPalette);
-    setFeedbackRange(profile, "sample_length_", 0, 0, 72, FeedbackRole::Selection, selectedPalette);
+    setFeedbackRange(profile, "fraction_", 6, 0, 80, FeedbackRole::Selection, selectedPalette);
     const int sampleLengths[] = {1, 2, 4, 8, 16, 32, 64, 128};
     for (int index = 0; index < 8; ++index) {
         setFeedback(profile, "sample_length_" + std::to_string(sampleLengths[index]), 0, 72 + index, FeedbackRole::Selection, selectedPalette);
@@ -821,7 +829,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
 
     setFeedback(profile, "reset_all", 0, 33, FeedbackRole::Momentary, redPalette);
     setFeedback(profile, "transport_start", 0, 32, FeedbackRole::Momentary, redPalette);
-    setFeedback(profile, "transport_stop", 0, 33, FeedbackRole::Momentary, redPalette);
+    setFeedback(profile, "transport_stop", 0, 35, FeedbackRole::Momentary, redPalette);
     setFeedback(profile, "restart_all_loopers", 2, 8, FeedbackRole::Momentary, momentaryPalette);
 
     setFeedbackList(profile, {"routing_mic", "routing_synth", "routing_looper_all"}, 0, 64, FeedbackRole::Selection, selectedPalette);

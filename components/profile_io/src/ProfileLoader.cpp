@@ -144,6 +144,9 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "set_input_fx_parameter") {
         return core::CommandType::SetInputFxParameter;
     }
+    if (value == "select_fractional_length") {
+        return core::CommandType::SelectFractionalLength;
+    }
     if (value == "select_clock_division") {
         return core::CommandType::SelectClockDivision;
     }
@@ -203,6 +206,9 @@ core::CommandType parseCommandType(const std::string& value)
     }
     if (value == "start_transport") {
         return core::CommandType::StartTransport;
+    }
+    if (value == "stop_recording") {
+        return core::CommandType::StopRecording;
     }
     if (value == "stop_transport") {
         return core::CommandType::StopTransport;

@@ -132,10 +132,10 @@ void testYaeltexLooperCommands()
 
     auto state = engine.state();
     expect(state.selectedLooper == 1, "selected looper should be zero-based looper 2");
-    expect(state.selectedSampleLengthBars == 8, "selected sample length should be 8 bars");
+    expect(state.selectedSampleLengthBars == 2, "Eight beats should span two bars");
     expect(state.transport.playing, "recording should start transport playback");
     expect(state.loopers[1].tracks[0].state == TrackState::Recording, "L2 T1 should start recording");
-    expect(state.loopers[1].tracks[0].sampleLengthBars == 8, "L2 T1 should use selected length");
+    expect(state.loopers[1].tracks[0].sampleLengthBars == 2, "L2 T1 should use selected length");
 
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
     state = engine.state();
@@ -180,7 +180,7 @@ void testTrackRecordingUsesSelectedLengthUntilStopped()
 
     auto state = engine.state();
     expect(state.loopers[2].tracks[1].state == TrackState::Resampling, "L3 T2 should remain in resampling until explicitly stopped");
-    expect(state.loopers[2].tracks[1].sampleLengthBars == 4, "L3 T2 should capture selected length in bars");
+    expect(state.loopers[2].tracks[1].sampleLengthBars == 1, "Four beats should record one bar");
 
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 1));
     state = engine.state();
@@ -193,10 +193,23 @@ void testSampleLengthSelectionDoesNotResizeRecordedTracks()
     LiveLoopingEngine engine;
     const MidiMapper mapper(makeYaeltexLiveLoopingProfile());
     for (int i = 0; i < 8; ++i) {
+        const auto grid = mapper.mapMidi({MidiMessageType::ControlChange, 0, 36 + i, 127});
+        if (grid)
+            engine.handle(*grid);
+        expect(grid && engine.state().yaeltex.selectedClockDivision == i, "Repeater grid should select its own division");
+        if (i < 6) {
+            const auto fraction = mapper.mapMidi({MidiMessageType::ControlChange, 0, 80 + i, 0});
+            if (fraction)
+                engine.handle(*fraction);
+            expect(fraction && engine.state().selectedSampleLengthBars == 0.125 / (1 << i), "Fraction CC must select a fraction of a beat");
+            if (grid)
+                engine.handle(*grid);
+            expect(engine.state().selectedSampleLengthBars == 0.125 / (1 << i), "Repeater must not resize recording");
+        }
         const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, 72 + i, 0});
         if (cmd)
             engine.handle(*cmd);
-        expect(cmd && engine.state().selectedSampleLengthBars == (1 << i), "Length CC must select its bar count");
+        expect(cmd && engine.state().selectedSampleLengthBars == 0.25 * (1 << i), "Length CC must select its beat count");
     }
 
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 0));
@@ -206,13 +219,13 @@ void testSampleLengthSelectionDoesNotResizeRecordedTracks()
 
     engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 2));
     auto state = engine.state();
-    expect(state.selectedSampleLengthBars == 2, "selected sample length should store the last chosen bar count");
-    expect(state.loopers[0].tracks[0].sampleLengthBars == 4, "changing selected length should not resize an already recorded track");
+    expect(state.selectedSampleLengthBars == 0.5, "Two beats should select half a bar");
+    expect(state.loopers[0].tracks[0].sampleLengthBars == 1, "Changing length must preserve the recorded bar");
 
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
     state = engine.state();
-    expect(state.loopers[1].tracks[0].sampleLengthBars == 2, "next recording should capture the current selected bar count");
+    expect(state.loopers[1].tracks[0].sampleLengthBars == 0.5, "Next recording should take two beats");
 }
 
 void testYaeltexPerformanceCommands()
@@ -339,6 +352,16 @@ void testKaossPadMapping()
     expect(mappedSynthHold->inputTarget == InputTarget::Synth, "synth hold widget should target synth input");
 }
 
+void checkMasterRows(const MidiMapper& mapper)
+{
+    const int cc[] = {9, 13, 10, 14};
+    for (int i = 0; i < 4; ++i) {
+        const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, cc[i], 84});
+        expect(cmd && cmd->type == CommandType::SetMasterParameter && cmd->index == i + 2,
+               "Master encoder position mismatch for CC " + std::to_string(cc[i]));
+    }
+}
+
 void checkYaeltexButtons(const MidiMapper& mapper)
 {
     std::set<std::tuple<int, int, int>> addresses;
@@ -352,6 +375,7 @@ void checkYaeltexButtons(const MidiMapper& mapper)
             expect(addresses.emplace(static_cast<int>(midi.type), midi.channel, midi.number).second,
                    "Duplicate button address: " + widget.id);
             const bool alternating = widget.id.rfind("record_t", 0) == 0 || widget.id.rfind("select_t", 0) == 0
+                || widget.id.rfind("fraction_", 0) == 0
                 || widget.id.rfind("looper_", 0) == 0 || widget.id.rfind("sample_length_", 0) == 0
                 || widget.id.rfind("center_fx_slot_", 0) == 0 || widget.id.rfind("center_fx_bank_", 0) == 0;
             for (int value : {127, 0, 127, 0}) {
@@ -366,13 +390,14 @@ void checkYaeltexButtons(const MidiMapper& mapper)
         }
     }
     // Profile enrichment adds Extra/Clear L (CC 39) to the 113 JSON addresses.
-    expect(addresses.size() == 114, "Yaeltex button count: " + std::to_string(addresses.size()));
+    expect(addresses.size() == 121, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()
 {
     const MidiMapper mapper(makeYaeltexLiveLoopingProfile());
     checkYaeltexButtons(mapper);
+    checkMasterRows(mapper);
     expect(!mapper.profile().widgets.empty(), "Yaeltex profile should expose widgets");
     expect(mapper.profile().widgets.front().group == "looper_select", "Yaeltex widgets should carry layout groups");
 
@@ -546,7 +571,16 @@ void testYaeltexMapping()
     }
 
     const auto* transportStopWidget = widgetById("transport_stop");
-    expect(transportStopWidget != nullptr && !transportStopWidget->feedback.has_value(), "virtual transport stop must not claim the reset-all hardware LED");
+    expect(transportStopWidget && transportStopWidget->feedback && transportStopWidget->feedback->midi.number == 35,
+           "Stop Rec must use its own LED instead of Clear");
+    LiveLoopingEngine session;
+    session.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    const auto stop = mapper.mapMidi({MidiMessageType::ControlChange, 0, 35, 127});
+    if (stop)
+        session.handle(*stop);
+    expect(stop && session.state().transport.playing
+           && session.state().loopers[0].tracks[0].state == loop_rigger::core::TrackState::Playing,
+           "Stop Rec should finish recording without stopping transport");
 
     expectYaeltexFeedbackContract(mapper.profile(), "fallback Yaeltex profile");
 
@@ -1025,6 +1059,7 @@ void testJsonProfileLoading()
 
     const MidiMapper yaeltexMapper(loadControllerProfileFromFile(profilePath("yaeltex_livelooping.json")));
     checkYaeltexButtons(yaeltexMapper);
+    checkMasterRows(yaeltexMapper);
     const auto mappedLength = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 75, 127});
     expect(mappedLength.has_value(), "JSON Yaeltex profile should map sample length CC");
     expect(mappedLength->controller == ControllerId::Yaeltex, "JSON Yaeltex command should carry Yaeltex controller id");
@@ -1063,7 +1098,7 @@ void testJsonProfileLoading()
     expect(mappedFxBank->type == CommandType::SelectCenterFxBank, "JSON B3 should select center FX bank");
     expect(mappedFxBank->index == 2, "JSON B3 should map to zero-based bank 3");
 
-    const auto mappedMaster = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 9, 84});
+    const auto mappedMaster = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 10, 84});
     expect(mappedMaster.has_value(), "JSON Yaeltex profile should map master output volume");
     const auto* jsonRecordWidget = findProfileWidget(yaeltexMapper.profile(), "record_t2");
     expect(jsonRecordWidget != nullptr && jsonRecordWidget->feedback.has_value(), "JSON Yaeltex profile should be enriched with record LED feedback");
@@ -1153,22 +1188,22 @@ void testJsonSurfaceLayoutLoading()
     expectGroupBoundsContainTheirElements(yaeltexLayout);
     expectGroupedWidgetsDoNotOverlap(yaeltexLayout);
     expectWidgetGroupsDoNotOverlap(yaeltexLayout);
-    expectGroupGeometry(yaeltexLayout, "center_fx_bank", 5, 826.0F, 440.0F, 156.0F, 80.0F);
+    expectGroupGeometry(yaeltexLayout, "center_fx_bank", 6, 826.0F, 440.0F, 156.0F, 80.0F);
     expectGroupGeometry(yaeltexLayout, "center_fx_joystick", 2, 548.0F, 576.0F, 340.0F, 140.0F);
     expectGroupGeometry(yaeltexLayout, "center_fx_parameter", 4, 558.0F, 326.0F, 400.0F, 86.0F);
-    expectGroupGeometry(yaeltexLayout, "clock_division", 8, 1051.0F, 76.0F, 372.0F, 80.0F);
-    expectGroupGeometry(yaeltexLayout, "looper_select", 4, 112.0F, 360.0F, 376.0F, 64.0F);
+    expectGroupGeometry(yaeltexLayout, "clock_division", 8, 1051.0F, 66.0F, 372.0F, 89.0F);
+    expectGroupGeometry(yaeltexLayout, "looper_select", 4, 112.0F, 350.0F, 376.0F, 64.0F);
     expectGroupGeometry(yaeltexLayout, "master_parameter", 8, 1287.0F, 318.0F, 158.0F, 414.0F);
     expectGroupGeometry(yaeltexLayout, "mute_invert", 16, 112.0F, 220.0F, 840.0F, 82.0F);
     expectGroupGeometry(yaeltexLayout, "remixer_macro", 8, 1041.0F, 396.0F, 228.0F, 82.0F);
     expectGroupGeometry(yaeltexLayout, "remixer_mode", 24, 1041.0F, 500.0F, 228.0F, 270.0F);
     expectGroupGeometry(yaeltexLayout, "routing_source", 8, 1037.0F, 292.0F, 248.0F, 82.0F);
-    expectGroupGeometry(yaeltexLayout, "sample_length", 8, 112.0F, 462.0F, 376.0F, 94.0F);
-    expectGroupGeometry(yaeltexLayout, "sampler", 8, 1064.0F, 820.0F, 277.0F, 120.0F);
+    expectGroupGeometry(yaeltexLayout, "sample_length", 16, 108.0F, 447.0F, 383.0F, 91.0F);
+    expectGroupGeometry(yaeltexLayout, "sampler", 8, 1045.0F, 808.0F, 382.0F, 187.0F);
     expectGroupGeometry(yaeltexLayout, "sidechain_parameter", 8, 550.0F, 884.0F, 376.0F, 164.0F);
     expectGroupGeometry(yaeltexLayout, "top_fx_parameter", 4, 1037.0F, 186.0F, 400.0F, 86.0F);
     expectGroupGeometry(yaeltexLayout, "track_volume_pan", 4, 109.0F, 764.0F, 382.0F, 92.0F);
-    expectGroupGeometry(yaeltexLayout, "track_select", 4, 112.0F, 700.0F, 376.0F, 28.0F);
+    expectGroupGeometry(yaeltexLayout, "track_select", 4, 112.0F, 700.0F, 376.0F, 34.0F);
     expectGroupGeometry(yaeltexLayout, "looper_volume_pan", 4, 109.0F, 946.0F, 382.0F, 84.0F);
     expectGroupGeometry(yaeltexLayout, "animation_slot", 8, 546.0F, 772.0F, 408.0F, 28.0F);
     expectGroupGeometry(yaeltexLayout, "preset_slot", 8, 546.0F, 818.0F, 408.0F, 28.0F);
@@ -1217,9 +1252,9 @@ void testJsonSurfaceLayoutLoading()
     expectElementCentersAligned(yaeltexLayout, "center_fx_lfo1_speed", "mute_14", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "center_fx_lfo2_speed", "mute_15", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "center_fx_drop", "mute_16", 1.0F);
-    expectElementCentersAligned(yaeltexLayout, "mute_5", "restart_all_loopers", 1.0F);
+    expectElementCentersAligned(yaeltexLayout, "mute_5", "transport_start", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "mute_6", "reset_all", 1.0F);
-    expectElementCentersAligned(yaeltexLayout, "mute_7", "transport_start", 1.0F);
+    expectElementCentersAligned(yaeltexLayout, "mute_7", "record_seq", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "mute_8", "transport_stop", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "top_vol_drop", "top_grid_1", 1.0F);
     expectElementCentersAligned(yaeltexLayout, "top_reverb", "top_grid_2", 1.0F);

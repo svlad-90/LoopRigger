@@ -7,6 +7,7 @@
 #include "loop_rigger/audio/HostGraphRuntime.h"
 #include "loop_rigger/audio/HostGraphSpec.h"
 #include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/BarPosition.h"
 #include "loop_rigger/audio/RealtimeStateQueue.h"
 #include "loop_rigger/audio/RealtimeTelemetryQueue.h"
 #include "loop_rigger/audio/RollingInputBuffer.h"
@@ -1190,10 +1191,13 @@ private:
             });
         }
         if (const auto length = suffixNumber(id, "sample_length_"); length > 0) {
-            return state.selectedSampleLengthBars == length;
+            return state.selectedSampleLengthBars * loop_rigger::core::kBeatsPerBar == length;
+        }
+        if (const auto fraction = suffixNumber(id, "fraction_"); fraction > 0) {
+            return state.selectedSampleLengthBars == loop_rigger::core::recordingBarsForGrid(fraction - 1);
         }
         if (const auto clock = suffixNumber(id, "top_grid_"); clock > 0) {
-            return indexMatches(state.yaeltex.selectedClockDivision, clock, loop_rigger::core::kClockDivisions);
+            return state.yaeltex.selectedClockDivision == clock - 1;
         }
         if (const auto mute = suffixNumber(id, "mute_"); mute > 0 && mute <= 16) {
             const auto local = (mute - 1) % 8;
@@ -1222,7 +1226,12 @@ private:
             return state.transport.playing;
         }
         if (id == "transport_stop") {
-            return !state.transport.playing;
+            for (const auto& looper : state.loopers)
+                for (const auto& track : looper.tracks)
+                    if (track.state == loop_rigger::core::TrackState::Recording
+                        || track.state == loop_rigger::core::TrackState::Resampling)
+                        return true;
+            return false;
         }
         if (id == "resample_selected") {
             return state.resampleMode == loop_rigger::core::ResampleMode::SelectedLooper;
@@ -2324,7 +2333,7 @@ private:
         }
 
         if (control.group == "sample_length") {
-            return gridCell(yaeltexGroupOrigin(control.group), control.row, control.column, 12, 12, control.width, control.height);
+            return gridCell(yaeltexGroupOrigin(control.group), control.row, control.column, 9, 11, control.width, control.height);
         }
         if (control.group == "track_volume_pan") {
             return gridCell(yaeltexGroupOrigin(control.group), control.row, control.column, 67, 10, control.width, control.height);
@@ -2415,7 +2424,7 @@ public:
         return {bound, applyCommand(widgetEvent, command.value())};
     }
 
-    std::vector<loop_rigger::midi_io::MidiFeedbackValue> midiFeedbackSnapshot(bool allOff = false) const
+    std::vector<loop_rigger::midi_io::MidiFeedbackValue> midiFeedbackSnapshot() const
     {
         std::vector<loop_rigger::midi_io::MidiFeedbackValue> result;
         result.reserve(controls_.size());
@@ -2423,7 +2432,7 @@ public:
             if (control.feedback.has_value()) {
                 result.push_back({
                     control.feedback->midi,
-                    allOff ? control.feedback->palette.off : yaeltexFeedbackValue(control),
+                    yaeltexFeedbackValue(control),
                 });
             }
         }
@@ -2497,7 +2506,9 @@ private:
             repaintSelectedTrackControls();
             return;
         case CommandType::SelectSampleLength:
+        case CommandType::SelectFractionalLength:
             repaintIds({"sample_length_1", "sample_length_2", "sample_length_4", "sample_length_8", "sample_length_16", "sample_length_32", "sample_length_64", "sample_length_128"});
+            repaintNumberedIds("fraction_", 1, 6);
             return;
         case CommandType::SelectClockDivision:
             repaintNumberedIds("top_grid_", 1, loop_rigger::core::kClockDivisions);
@@ -2522,6 +2533,10 @@ private:
             return;
         case CommandType::SetLooperVolume:
             repaintNumberedIds("vol_pan_l", 1, loop_rigger::core::kLoopers);
+            return;
+        case CommandType::StopRecording:
+            repaintSelectedTrackControls();
+            repaintIds({"transport_stop", "resample_selected", "resample_all"});
             return;
         case CommandType::StartTransport:
         case CommandType::StopTransport:
@@ -3070,6 +3085,7 @@ public:
 
     ~ProductComponent() override
     {
+        stopTimer();
         clearMidiFeedback();
         midiBridge_->close();
         midiBridge_->setInputAvailableCallback({});
@@ -3090,6 +3106,8 @@ public:
         audioSettingsButton_.setBounds(row.removeFromLeft(104));
         row.removeFromLeft(8);
         midiSettingsButton_.setBounds(row.removeFromLeft(104));
+        row.removeFromLeft(16);
+        barBounds_ = row.removeFromLeft(280).reduced(0, 3);
 
         row = controls.removeFromTop(32);
         masterGainLabel_.setBounds(row.removeFromLeft(70));
@@ -3120,6 +3138,21 @@ public:
     void paint(juce::Graphics& graphics) override
     {
         graphics.fillAll(juce::Colour(0xff090909));
+        if (barBounds_.isEmpty() || !graphics.getClipBounds().intersects(barBounds_))
+            return;
+        const auto width = barBounds_.getWidth() / 4;
+        graphics.setFont(juce::Font(juce::FontOptions(14.0F, juce::Font::bold)));
+        for (int i = 0; i < 8; ++i) {
+            const bool active = i == currentEighth_;
+            const bool beat = i % 2 == 0;
+            const auto cell = barBounds_.withX(barBounds_.getX() + (i / 2) * width + (i % 2) * (width - 5) / 2)
+                                  .withWidth((width - 5) / 2 - 2);
+            graphics.setColour(active ? juce::Colour(i == 0 ? 0xffffce42 : 0xff43d3e6)
+                                      : juce::Colour(beat ? 0xff364246 : 0xff20282b));
+            graphics.fillRoundedRectangle(cell.toFloat(), 3.0F);
+            graphics.setColour(active ? juce::Colours::black : juce::Colour(0xffc7d0d2));
+            graphics.drawText(beat ? juce::String(i / 2 + 1) : juce::String("&"), cell, juce::Justification::centred);
+        }
     }
 
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override
@@ -3393,8 +3426,9 @@ private:
         if (midiBridge_->outputName().empty() || yaeltexSurface_ == nullptr) {
             return;
         }
-        for (const auto& feedback : yaeltexSurface_->midiFeedbackSnapshot(true)) {
-            midiBridge_->send(feedback.binding, feedback.value);
+        // The idle palette is a visible colour. Disconnect requires black.
+        for (const auto& feedback : yaeltexSurface_->midiFeedbackSnapshot()) {
+            midiBridge_->send(feedback.binding, 0);
         }
         midiFeedbackDiff_.reset();
     }
@@ -4294,6 +4328,13 @@ private:
         }
         loopTapeEngine_.reclaimUnusedStorage();
         const auto& state = engine_.state();
+        const auto eighth = state.transport.playing && audioEnabledValue_.load() && runtime_.errors.empty()
+            ? loop_rigger::audio::barEighth(sampleCounter_.load(), sampleRate_.load(), state.transport.bpm)
+            : -1;
+        if (eighth != currentEighth_) {
+            currentEighth_ = eighth;
+            repaint(barBounds_);
+        }
         if (std::abs(static_cast<float>(tempo_.getValue()) - state.transport.bpm) > 0.01F) {
             tempo_.setValue(state.transport.bpm, juce::dontSendNotification);
         }
@@ -4307,7 +4348,13 @@ private:
                << "  transport " << (state.transport.playing ? "play" : "stop")
                << "  L" << state.selectedLooper + 1
                << "  bpm " << juce::String(state.transport.bpm, 1)
-               << "  " << state.selectedSampleLengthBars << "bar"
+               << "  ";
+        const auto beats = state.selectedSampleLengthBars * loop_rigger::core::kBeatsPerBar;
+        if (beats < 1.0)
+            status << "1/" << static_cast<int>(1.0 / beats);
+        else
+            status << beats;
+        status << (beats == 1.0 ? " beat" : " beats")
                << "  resample " << loop_rigger::core::toString(state.resampleMode)
                << "  midi " << (midiBridge_->inputName().empty() ? "off" : midiBridge_->inputName())
                << "  " << audioDeviceStatus();
@@ -4476,6 +4523,8 @@ private:
     juce::Label masterGainLabel_;
     juce::Slider masterGain_;
     juce::Label tempoLabel_;
+    juce::Rectangle<int> barBounds_;
+    int currentEighth_ = -1;
     juce::Slider tempo_;
     juce::Label status_;
     juce::TextEditor snapshot_;
