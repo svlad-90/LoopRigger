@@ -6,7 +6,13 @@
 #include "loop_rigger/audio/HostGraphProcessor.h"
 #include "loop_rigger/audio/HostGraphRuntime.h"
 #include "loop_rigger/audio/HostGraphSpec.h"
+#include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/RealtimeStateQueue.h"
+#include "loop_rigger/audio/RealtimeTelemetryQueue.h"
+#include "loop_rigger/audio/RollingInputBuffer.h"
 #include "loop_rigger/core/LiveLoopingEngine.h"
+#include "loop_rigger/midi_io/MidiDeviceBridge.h"
+#include "loop_rigger/midi_io/MidiFeedbackDiff.h"
 
 #if LIVELOOPING_HAS_PROFILE_IO
 #include "loop_rigger/profile_io/ProfileLoader.h"
@@ -21,6 +27,8 @@
 #endif
 
 #include <algorithm>
+#include <deque>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -39,6 +47,7 @@ using loop_rigger::control::ControllerProfile;
 using loop_rigger::control::ControllerWidget;
 using loop_rigger::core::LiveLoopingEngine;
 using loop_rigger::control::MidiMapper;
+using loop_rigger::control::MidiEvent;
 using loop_rigger::control::WidgetEvent;
 using loop_rigger::control::WidgetEventType;
 using loop_rigger::control::WidgetType;
@@ -101,7 +110,10 @@ class ProfileSurfaceComponent final : public juce::Component,
 public:
     ProfileSurfaceComponent(
         LiveLoopingEngine& engine,
-        ControllerProfile profile
+        ControllerProfile profile,
+        std::function<bool(const loop_rigger::core::ControllerCommand&)> beforeCommand = {},
+        std::function<void()> afterCommand = {},
+        const loop_rigger::audio::RealtimeTelemetry* telemetry = nullptr
 #if LIVELOOPING_HAS_PROFILE_IO
         ,
         std::optional<ControlSurfaceLayout> layout = std::nullopt,
@@ -111,6 +123,9 @@ public:
         )
         : engine_(engine),
           mapper_(std::move(profile)),
+          beforeCommand_(std::move(beforeCommand)),
+          afterCommand_(std::move(afterCommand)),
+          telemetry_(telemetry),
           kind_(mapper_.profile().id.find("yaeltex") != std::string::npos ? SurfaceKind::Yaeltex : SurfaceKind::Kaoss)
 #if LIVELOOPING_HAS_PROFILE_IO
           ,
@@ -487,6 +502,7 @@ private:
         float valueY = 0.5F;
         bool buttonLatched = false;
         double activeUntilMs = 0.0;
+        std::optional<loop_rigger::control::WidgetFeedback> feedback;
     };
 
     struct WidgetVisualState {
@@ -502,6 +518,7 @@ private:
         float value;
         float valueX = 0.5F;
         float valueY = 0.5F;
+        juce::Colour accent = juce::Colour(0xff31b8d8);
     };
 
 #if LIVELOOPING_HAS_PROFILE_IO
@@ -678,7 +695,7 @@ private:
 
         staticLayoutImage_ = juce::Image(juce::Image::ARGB, juce::jmax(1, area.getWidth()), juce::jmax(1, area.getHeight()), true);
         juce::Graphics imageGraphics(staticLayoutImage_);
-        imageGraphics.fillAll(kind_ == SurfaceKind::Yaeltex ? juce::Colour(0xff090909) : juce::Colour(0xfff5f5f5));
+        imageGraphics.fillAll(juce::Colour(0xff090909));
         for (const auto& element : layout_->elements) {
             if (element.role != SurfaceElementRole::Widget) {
                 paintLayoutDecoration(imageGraphics, element);
@@ -998,6 +1015,27 @@ private:
                 repaintWidget(control.id.toStdString());
             }
         }
+        if (telemetry_ != nullptr && kind_ == SurfaceKind::Yaeltex) {
+            const auto& engineState = engine_.state();
+            if (lastTelemetryLooper_ != engineState.selectedLooper) {
+                lastTelemetryLooper_ = engineState.selectedLooper;
+                lastTapeProgress_.fill(-1.0F);
+            }
+            for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {
+                const auto progress = tapeProgress(
+                    engineState.selectedLooper,
+                    track,
+                    engineState.loopers[engineState.selectedLooper].tracks[track].state);
+                if (std::abs(progress - lastTapeProgress_[track]) < 0.005F) {
+                    continue;
+                }
+                lastTapeProgress_[track] = progress;
+                repaintWidget("record_t" + std::to_string(track + 1));
+                if (track == 0) {
+                    repaintWidget("bottom_record");
+                }
+            }
+        }
     }
 
     void updateLayoutControlValue(Control& control, juce::Point<float> position, const SurfaceElement* element, bool relativeDrag)
@@ -1040,6 +1078,377 @@ private:
         dispatch({control.id.toStdString(), WidgetEventType::Change, control.value});
     }
 
+    static int suffixNumber(const juce::String& id, const char* prefix)
+    {
+        const auto prefixText = juce::String(prefix);
+        if (!id.startsWith(prefixText)) {
+            return -1;
+        }
+
+        const auto suffix = id.substring(prefixText.length());
+        return suffix.containsOnly("0123456789") ? suffix.getIntValue() : -1;
+    }
+
+    static bool hasActiveTrackState(loop_rigger::core::TrackState state)
+    {
+        return state == loop_rigger::core::TrackState::Recording
+            || state == loop_rigger::core::TrackState::Playing
+            || state == loop_rigger::core::TrackState::Resampling;
+    }
+
+    static juce::Colour trackStateAccent(loop_rigger::core::TrackState state)
+    {
+        if (state == loop_rigger::core::TrackState::Recording || state == loop_rigger::core::TrackState::Resampling) {
+            return juce::Colour(0xffe32626);
+        }
+        if (state == loop_rigger::core::TrackState::Playing) {
+            return juce::Colour(0xff24d947);
+        }
+        return juce::Colour(0xff31b8d8);
+    }
+
+    float tapeProgress(int looper, int track, loop_rigger::core::TrackState state) const
+    {
+        if (telemetry_ == nullptr || looper < 0 || looper >= loop_rigger::core::kLoopers
+            || track < 0 || track >= loop_rigger::core::kTracksPerLooper) {
+            return 0.0F;
+        }
+        const auto& tape = telemetry_->tracks[looper][track];
+        return state == loop_rigger::core::TrackState::Recording
+                || state == loop_rigger::core::TrackState::Resampling
+            ? tape.recordedFraction()
+            : tape.phase();
+    }
+
+    static juce::Colour yaeltexLedColour(int value)
+    {
+        if (value == 1) {
+            return juce::Colour(0xffe32626);
+        }
+        if (value == 37 || value == 66) {
+            return juce::Colour(0xff24d947);
+        }
+        if (value >= 80) {
+            return juce::Colour(0xff31b8d8);
+        }
+        return juce::Colour(0xff6b747a);
+    }
+
+    bool trackOrLooperIsPlaying(int index, bool looper) const
+    {
+        const auto& state = engine_.state();
+        if (looper) {
+            const auto& looperState = state.loopers[index];
+            return std::any_of(looperState.tracks.begin(), looperState.tracks.end(), [](const auto& track) {
+                return hasActiveTrackState(track.state);
+            });
+        }
+        return hasActiveTrackState(state.loopers[state.selectedLooper].tracks[index].state);
+    }
+
+    const loop_rigger::core::InputControllerState& currentInputState() const
+    {
+        const auto& state = engine_.state();
+        return mapper_.profile().controller == loop_rigger::core::ControllerId::SynthKaossPad ? state.synth : state.mic;
+    }
+
+    static bool indexMatches(int value, int oneBasedIndex, int limit)
+    {
+        return oneBasedIndex >= 1 && oneBasedIndex <= limit && value == oneBasedIndex - 1;
+    }
+
+    int displayedSampleLengthBars() const
+    {
+        const auto& state = engine_.state();
+        const auto& tracks = state.loopers[state.selectedLooper].tracks;
+        const auto selected = std::find_if(tracks.begin(), tracks.end(), [](const auto& track) {
+            return track.selected;
+        });
+        if (selected != tracks.end()) {
+            return selected->sampleLengthBars;
+        }
+
+        const auto active = std::find_if(tracks.begin(), tracks.end(), [](const auto& track) {
+            return track.state != loop_rigger::core::TrackState::Empty;
+        });
+        return active != tracks.end() ? active->sampleLengthBars : state.selectedSampleLengthBars;
+    }
+
+    bool isEngineActive(const Control& control) const
+    {
+        const auto& state = engine_.state();
+        const auto& id = control.id;
+        const auto controller = mapper_.profile().controller;
+
+        if (controller == loop_rigger::core::ControllerId::MicKaossPad || controller == loop_rigger::core::ControllerId::SynthKaossPad) {
+            const auto& input = currentInputState();
+            if (const auto preset = suffixNumber(id, "preset_"); preset > 0) {
+                return indexMatches(input.selectedPreset, preset, loop_rigger::core::kInputPresetsPerPage);
+            }
+            if (const auto page = suffixNumber(id, "page_"); page > 0) {
+                return indexMatches(input.selectedPage, page, loop_rigger::core::kInputPresetPages);
+            }
+            return id == "hold" && input.fxHold;
+        }
+
+        if (controller != loop_rigger::core::ControllerId::Yaeltex) {
+            return false;
+        }
+
+        if (const auto looper = suffixNumber(id, "looper_"); looper > 0) {
+            if (indexMatches(state.selectedLooper, looper, loop_rigger::core::kLoopers)) {
+                return true;
+            }
+            const auto& looperState = state.loopers[looper - 1];
+            return std::any_of(looperState.tracks.begin(), looperState.tracks.end(), [](const auto& track) {
+                return hasActiveTrackState(track.state);
+            });
+        }
+        if (const auto length = suffixNumber(id, "sample_length_"); length > 0) {
+            return displayedSampleLengthBars() == length;
+        }
+        if (const auto clock = suffixNumber(id, "top_grid_"); clock > 0) {
+            return indexMatches(state.yaeltex.selectedClockDivision, clock, loop_rigger::core::kClockDivisions);
+        }
+        if (const auto mute = suffixNumber(id, "mute_"); mute > 0 && mute <= 16) {
+            const auto local = (mute - 1) % 8;
+            const auto index = local % 4;
+            if (mute <= 4) {
+                return state.loopers[state.selectedLooper].tracks[index].muted;
+            }
+            if (mute <= 8) {
+                return state.loopers[index].muted;
+            }
+            if (mute <= 12) {
+                return state.loopers[state.selectedLooper].tracks[index].inverted;
+            }
+            return state.loopers[index].inverted;
+        }
+        if (const auto track = suffixNumber(id, "record_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            return hasActiveTrackState(state.loopers[state.selectedLooper].tracks[track - 1].state);
+        }
+        if (const auto track = suffixNumber(id, "select_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            return state.loopers[state.selectedLooper].tracks[track - 1].selected;
+        }
+        if (id == "bottom_record") {
+            return hasActiveTrackState(state.loopers[state.selectedLooper].tracks[0].state);
+        }
+        if (id == "transport_start" || id == "restart_all_loopers") {
+            return state.transport.playing;
+        }
+        if (id == "transport_stop") {
+            return !state.transport.playing;
+        }
+        if (id == "resample_selected") {
+            return state.resampleMode == loop_rigger::core::ResampleMode::SelectedLooper;
+        }
+        if (id == "resample_all") {
+            return state.resampleMode == loop_rigger::core::ResampleMode::AllLoopers;
+        }
+        if (id == "routing_mic") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Mic;
+        }
+        if (id == "routing_synth") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Synth;
+        }
+        if (id == "routing_looper") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Looper1;
+        }
+        if (id == "routing_looper_2") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Looper2;
+        }
+        if (id == "routing_looper_3") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Looper3;
+        }
+        if (id == "routing_looper_4") {
+            return state.routing.source == loop_rigger::core::RoutingSource::Looper4;
+        }
+        if (id == "routing_looper_all") {
+            return state.routing.source == loop_rigger::core::RoutingSource::AllLoopers;
+        }
+        if (id == "routing_recording_bus") {
+            return state.routing.source == loop_rigger::core::RoutingSource::RecordingBus;
+        }
+        if (const auto slot = suffixNumber(id, "center_fx_slot_"); slot > 0) {
+            return indexMatches(state.centerFx.selectedSlot, slot, loop_rigger::core::kCenterFxSlots);
+        }
+        if (const auto bank = suffixNumber(id, "center_fx_bank_"); bank > 0) {
+            return indexMatches(state.centerFx.selectedBank, bank, loop_rigger::core::kCenterFxBanks);
+        }
+        if (const auto mode = suffixNumber(id, "remixer_mode_"); mode > 0) {
+            return indexMatches(state.yaeltex.selectedRemixerMode, mode, loop_rigger::core::kRemixerModes);
+        }
+        if (const auto slot = suffixNumber(id, "animation_"); slot > 0) {
+            return indexMatches(state.yaeltex.selectedAnimationSlot, slot, loop_rigger::core::kAnimationSlots);
+        }
+        if (const auto slot = suffixNumber(id, "sampler_slot_"); slot > 0 && slot <= loop_rigger::core::kSamplerSlots) {
+            return state.sampler.slots[slot - 1].playing || state.sampler.slots[slot - 1].loaded;
+        }
+
+        const char* presetSlotIds[] = {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"};
+        for (int slot = 0; slot < loop_rigger::core::kPresetSlots; ++slot) {
+            if (id == presetSlotIds[slot]) {
+                return state.yaeltex.selectedPresetSlot == slot;
+            }
+        }
+
+        return false;
+    }
+
+    int yaeltexFeedbackValue(const Control& control) const
+    {
+        if (!control.feedback.has_value()) {
+            return 24;
+        }
+
+        const auto& feedback = control.feedback.value();
+        const auto& palette = feedback.palette;
+        const auto& state = engine_.state();
+        const auto& id = control.id;
+        const auto momentaryActive = control.buttonLatched || control.activeUntilMs > juce::Time::getMillisecondCounterHiRes();
+
+        switch (feedback.role) {
+        case loop_rigger::control::FeedbackRole::None:
+            return palette.off;
+        case loop_rigger::control::FeedbackRole::Momentary:
+            return (momentaryActive || isEngineActive(control)) ? palette.selected : palette.off;
+        case loop_rigger::control::FeedbackRole::Selection:
+            return isEngineActive(control) ? palette.selected : palette.off;
+        case loop_rigger::control::FeedbackRole::Looper: {
+            const auto looper = suffixNumber(id, "looper_");
+            if (looper > 0 && looper <= loop_rigger::core::kLoopers) {
+                if (state.selectedLooper == looper - 1) {
+                    return palette.selected;
+                }
+                return trackOrLooperIsPlaying(looper - 1, true) ? palette.playing : palette.off;
+            }
+            return palette.off;
+        }
+        case loop_rigger::control::FeedbackRole::TrackRecord: {
+            const auto track = id == "bottom_record" ? 1 : suffixNumber(id, "record_t");
+            if (track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+                const auto trackState = state.loopers[state.selectedLooper].tracks[track - 1].state;
+                if (trackState == loop_rigger::core::TrackState::Recording || trackState == loop_rigger::core::TrackState::Resampling) {
+                    return palette.red;
+                }
+                return trackState == loop_rigger::core::TrackState::Playing ? palette.green : palette.off;
+            }
+            return palette.off;
+        }
+        case loop_rigger::control::FeedbackRole::Mute: {
+            const auto mute = suffixNumber(id, "mute_");
+            if (mute <= 0 || mute > 8) {
+                return palette.off;
+            }
+            const auto index = (mute - 1) % 4;
+            const auto looper = mute > 4;
+            const auto muted = looper ? state.loopers[index].muted : state.loopers[state.selectedLooper].tracks[index].muted;
+            if (muted) {
+                return palette.red;
+            }
+            return trackOrLooperIsPlaying(index, looper) ? palette.playing : palette.off;
+        }
+        case loop_rigger::control::FeedbackRole::Invert:
+            return isEngineActive(control) ? palette.green : palette.off;
+        }
+
+        return palette.off;
+    }
+
+    static void setVisualValue(WidgetVisualState& state, float value)
+    {
+        state.hasValue = true;
+        state.value = juce::jlimit(0.0F, 1.0F, value);
+        state.valueX = state.value;
+        state.valueY = 0.5F;
+    }
+
+    void applyEngineValue(const Control& control, WidgetVisualState& visual) const
+    {
+        const auto& id = control.id;
+        const auto& state = engine_.state();
+        const auto controller = mapper_.profile().controller;
+
+        if (controller == loop_rigger::core::ControllerId::MicKaossPad || controller == loop_rigger::core::ControllerId::SynthKaossPad) {
+            const auto& input = currentInputState();
+            if (id == "input_volume" || id == "input_volume_knob" || id == "input_volume_fader") {
+                setVisualValue(visual, input.volume);
+            } else if (id == "fx_level" || id == "fx_level_knob" || id == "fx_level_fader") {
+                setVisualValue(visual, input.fxLevel);
+            } else if (const auto parameter = suffixNumber(id, "fx_parameter_"); parameter > 0 && parameter <= loop_rigger::core::kInputFxParameters) {
+                setVisualValue(visual, input.fxParameters[parameter - 1]);
+            }
+            return;
+        }
+
+        if (controller != loop_rigger::core::ControllerId::Yaeltex) {
+            return;
+        }
+
+        if (const auto mute = suffixNumber(id, "mute_"); mute > 0 && mute <= 16) {
+            visual.accent = mute <= 8 ? juce::Colour(0xffe32626) : juce::Colour(0xffffd21f);
+        } else if (const auto track = suffixNumber(id, "record_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            const auto trackState = state.loopers[state.selectedLooper].tracks[track - 1].state;
+            visual.accent = trackStateAccent(trackState);
+            setVisualValue(visual, tapeProgress(state.selectedLooper, track - 1, trackState));
+        } else if (id == "bottom_record") {
+            const auto trackState = state.loopers[state.selectedLooper].tracks[0].state;
+            visual.accent = trackStateAccent(trackState);
+            setVisualValue(visual, tapeProgress(state.selectedLooper, 0, trackState));
+        } else if (const auto looper = suffixNumber(id, "looper_"); looper > 0 && looper <= loop_rigger::core::kLoopers) {
+            const auto& looperState = state.loopers[looper - 1];
+            const auto playing = std::any_of(looperState.tracks.begin(), looperState.tracks.end(), [](const auto& track) {
+                return hasActiveTrackState(track.state);
+            });
+            visual.accent = state.selectedLooper == looper - 1 ? juce::Colour(0xff31b8d8) : (playing ? juce::Colour(0xff24d947) : visual.accent);
+        }
+
+        if (const auto track = suffixNumber(id, "vol_pan_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            setVisualValue(visual, state.loopers[state.selectedLooper].tracks[track - 1].volume);
+        } else if (const auto looper = suffixNumber(id, "vol_pan_l"); looper > 0 && looper <= loop_rigger::core::kLoopers) {
+            setVisualValue(visual, state.loopers[looper - 1].volume);
+        } else if (id == "center_fx_dry_wet") {
+            setVisualValue(visual, state.centerFx.parameters[0]);
+        } else if (id == "center_fx_lfo1_speed") {
+            setVisualValue(visual, state.centerFx.parameters[1]);
+        } else if (id == "center_fx_lfo2_speed") {
+            setVisualValue(visual, state.centerFx.parameters[2]);
+        } else if (id == "center_fx_drop") {
+            setVisualValue(visual, state.centerFx.parameters[3]);
+        } else if (id == "top_vol_drop") {
+            setVisualValue(visual, state.yaeltex.topFxParameters[0]);
+        } else if (id == "top_reverb") {
+            setVisualValue(visual, state.yaeltex.topFxParameters[1]);
+        } else if (id == "top_transpose") {
+            setVisualValue(visual, state.yaeltex.topFxParameters[2]);
+        } else if (id == "top_phaser") {
+            setVisualValue(visual, state.yaeltex.topFxParameters[3]);
+        } else if (const auto joystick = suffixNumber(id, "center_fx_joystick_"); joystick > 0 && joystick <= loop_rigger::core::kCenterFxJoysticks) {
+            setVisualValue(visual, state.centerFx.joysticks[joystick - 1]);
+            visual.valueX = visual.value;
+        } else if (const auto track = suffixNumber(id, "sidechain_stash_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            setVisualValue(visual, state.yaeltex.sidechainParameters[track - 1]);
+        } else if (const auto track = suffixNumber(id, "sidechain_decay_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
+            setVisualValue(visual, state.yaeltex.sidechainParameters[track + 3]);
+        } else if (id == "master_tempo") {
+            setVisualValue(visual, (state.transport.bpm - loop_rigger::core::kMinTempoBpm) / (loop_rigger::core::kMaxTempoBpm - loop_rigger::core::kMinTempoBpm));
+        } else if (id == "master_pitch_shift") {
+            setVisualValue(visual, state.master.parameters[1]);
+        } else if (id == "master_volume") {
+            setVisualValue(visual, state.master.parameters[2]);
+        } else if (id == "master_pitch_dry_wet") {
+            setVisualValue(visual, state.master.parameters[3]);
+        } else if (id == "master_output_volume") {
+            setVisualValue(visual, state.master.parameters[4]);
+        } else if (id == "master_distortion") {
+            setVisualValue(visual, state.master.parameters[5]);
+        } else if (id == "master_pan") {
+            setVisualValue(visual, state.master.parameters[6]);
+        } else if (id == "master_distortion_dry_wet") {
+            setVisualValue(visual, state.master.parameters[7]);
+        }
+    }
+
     WidgetVisualState visualStateFor(const SurfaceElement& element) const
     {
         WidgetVisualState state;
@@ -1055,6 +1464,7 @@ private:
             state.hover = control->component != nullptr ? control->component->isMouseOver() : layoutHoverWidget_ == control->id;
             state.down = control->component != nullptr ? control->component->isMouseButtonDown() : layoutDownWidget_ == control->id;
             state.active = control->buttonLatched || control->activeUntilMs > juce::Time::getMillisecondCounterHiRes();
+            state.active = state.active || isEngineActive(*control);
             if (kind_ == SurfaceKind::Yaeltex && control->type == WidgetType::Knob && state.active) {
                 state.down = true;
             }
@@ -1069,6 +1479,13 @@ private:
                 state.valueX = state.value;
                 state.valueY = 0.5F;
             }
+            applyEngineValue(*control, state);
+            if (kind_ == SurfaceKind::Yaeltex && control->feedback.has_value()) {
+                const auto ledValue = yaeltexFeedbackValue(*control);
+                state.accent = yaeltexLedColour(ledValue);
+                const auto& palette = control->feedback->palette;
+                state.active = state.active || (ledValue != palette.off && ledValue != palette.dim);
+            }
         }
         return state;
     }
@@ -1081,14 +1498,14 @@ private:
             if (staticLayoutImage_.isValid()) {
                 graphics.drawImageAt(staticLayoutImage_, 0, 0);
             } else {
-                graphics.fillAll(kind_ == SurfaceKind::Yaeltex ? juce::Colour(0xff090909) : juce::Colour(0xfff5f5f5));
+                graphics.fillAll(juce::Colour(0xff090909));
             }
             paintLayoutWidgets(graphics);
             recordLayoutPaintProfile(juce::Time::getMillisecondCounterHiRes() - startTime);
             return;
         }
 
-        graphics.fillAll(kind_ == SurfaceKind::Yaeltex ? juce::Colour(0xff090909) : juce::Colour(0xfff5f5f5));
+        graphics.fillAll(juce::Colour(0xff090909));
         graphics.setColour(juce::Colour(0xee151b20));
         graphics.fillRect(getLocalBounds().withHeight(48));
 
@@ -1309,10 +1726,10 @@ private:
     juce::Colour buttonFill(juce::Colour base, const WidgetVisualState& state) const
     {
         if (state.down) {
-            return base.interpolatedWith(kind_ == SurfaceKind::Yaeltex ? juce::Colour(0xffd00010) : juce::Colour(0xffff3155), 0.45F);
+            return base.interpolatedWith(state.accent, 0.45F);
         }
         if (state.active) {
-            return base.interpolatedWith(kind_ == SurfaceKind::Yaeltex ? juce::Colour(0xffd00010) : juce::Colour(0xffff3155), 0.28F);
+            return base.interpolatedWith(state.accent, 0.32F);
         }
         if (state.hover) {
             return base.interpolatedWith(juce::Colour(0xff31b8d8), 0.24F).brighter(0.08F);
@@ -1459,13 +1876,13 @@ private:
         graphics.fillRoundedRectangle(area.translated(2, 2).toFloat(), corner);
         graphics.setColour(displayFill);
         graphics.fillRoundedRectangle(area.toFloat(), corner);
-        graphics.setColour(state.hover || state.down || state.active ? juce::Colour(0xff31b8d8) : juce::Colour(0xff9ca4a8));
+        graphics.setColour(state.hover || state.down || state.active ? state.accent : juce::Colour(0xff9ca4a8));
         graphics.drawRoundedRectangle(area.toFloat(), corner, state.hover || state.down || state.active ? 1.8F : 1.0F);
         if (text.isNotEmpty()) {
             drawFittedLabel(graphics, text, area.reduced(3), textColour, 12.0F, 6.0F);
         }
         if (state.hover || state.down || state.active) {
-            graphics.setColour(state.down ? juce::Colour(0xddffffff) : (state.active ? juce::Colour(0xcc31b8d8) : juce::Colour(0xaa31b8d8)));
+            graphics.setColour(state.down ? juce::Colour(0xddffffff) : state.accent.withAlpha(state.active ? 0.80F : 0.66F));
             graphics.drawRoundedRectangle(area.reduced(1).toFloat(), corner, state.down ? 2.6F : 2.0F);
         }
     }
@@ -1498,7 +1915,17 @@ private:
         graphics.fillRoundedRectangle(keycap.translated(2, 2).toFloat(), corner);
         graphics.setColour(displayFill);
         graphics.fillRoundedRectangle(keycap.toFloat(), corner);
-        graphics.setColour(state.hover || state.down || state.active ? juce::Colour(0xff31b8d8) : juce::Colour(0xff9ca4a8));
+        if (state.hasValue && (state.active || state.value > 0.0F)) {
+            const auto progressTrack = keycap.withTop(keycap.getBottom() - 4).reduced(2, 0);
+            graphics.setColour(juce::Colour(0x99000000));
+            graphics.fillRoundedRectangle(progressTrack.toFloat(), 1.0F);
+            auto progressFill = progressTrack;
+            progressFill.setWidth(static_cast<int>(std::round(
+                static_cast<float>(progressTrack.getWidth()) * juce::jlimit(0.0F, 1.0F, state.value))));
+            graphics.setColour(state.accent);
+            graphics.fillRoundedRectangle(progressFill.toFloat(), 1.0F);
+        }
+        graphics.setColour(state.hover || state.down || state.active ? state.accent : juce::Colour(0xff9ca4a8));
         graphics.drawRoundedRectangle(keycap.toFloat(), corner, state.hover || state.down || state.active ? 1.8F : 1.0F);
 
         if (!labelArea.isEmpty()) {
@@ -1508,7 +1935,7 @@ private:
         }
 
         if (state.hover || state.down || state.active) {
-            graphics.setColour(state.down ? juce::Colour(0xddffffff) : (state.active ? juce::Colour(0xcc31b8d8) : juce::Colour(0xaa31b8d8)));
+            graphics.setColour(state.down ? juce::Colour(0xddffffff) : state.accent.withAlpha(state.active ? 0.80F : 0.66F));
             graphics.drawRoundedRectangle(keycap.reduced(1).toFloat(), corner, state.down ? 2.6F : 2.0F);
         }
     }
@@ -1668,7 +2095,7 @@ private:
 
     void paintKaoss(juce::Graphics& graphics)
     {
-        graphics.fillAll(juce::Colour(0xfff5f5f5));
+        graphics.fillAll(juce::Colour(0xff090909));
 
         auto body = surfaceBodyBounds();
         graphics.setColour(juce::Colour(0xff1d2023));
@@ -1964,18 +2391,231 @@ private:
             widget.width,
             widget.height,
             initialValue,
+            0.5F,
+            0.5F,
+            false,
+            0.0,
+            widget.feedback,
         };
     }
 
+public:
+    struct MidiDispatchResult {
+        bool bound = false;
+        bool commandApplied = false;
+    };
+
+    MidiDispatchResult dispatchMidi(const MidiEvent& event)
+    {
+        const auto bound = mapper_.hasMidiBinding(event);
+        const auto command = mapper_.mapMidi(event);
+        if (!command.has_value()) {
+            return {bound, false};
+        }
+
+        WidgetEvent widgetEvent;
+        widgetEvent.type = WidgetEventType::Change;
+        widgetEvent.value = loop_rigger::control::normalizeMidiValue(event.value);
+        for (const auto& binding : mapper_.profile().bindings) {
+            if (!binding.midi.has_value()) {
+                continue;
+            }
+            const auto& midi = binding.midi.value();
+            if (midi.type == event.type && midi.channel == event.channel && midi.number == event.number) {
+                widgetEvent.widgetId = binding.widgetId;
+                break;
+            }
+        }
+        if (auto* control = findControl(widgetEvent.widgetId)) {
+            control->activeUntilMs = juce::Time::getMillisecondCounterHiRes() + 140.0;
+        }
+        return {bound, applyCommand(widgetEvent, command.value())};
+    }
+
+    std::vector<loop_rigger::midi_io::MidiFeedbackValue> midiFeedbackSnapshot(bool allOff = false) const
+    {
+        std::vector<loop_rigger::midi_io::MidiFeedbackValue> result;
+        result.reserve(controls_.size());
+        for (const auto& control : controls_) {
+            if (control.feedback.has_value()) {
+                result.push_back({
+                    control.feedback->midi,
+                    allOff ? control.feedback->palette.off : yaeltexFeedbackValue(control),
+                });
+            }
+        }
+        return result;
+    }
+
+private:
     void dispatch(const WidgetEvent& event)
     {
         const auto command = mapper_.mapWidget(event);
         if (command.has_value()) {
-            engine_.handle(command.value());
+            applyCommand(event, command.value());
         }
     }
 
+    bool applyCommand(const WidgetEvent& event, const loop_rigger::core::ControllerCommand& command)
+    {
+        if (beforeCommand_ && !beforeCommand_(command)) {
+            return false;
+        }
+        engine_.handle(command);
+        if (afterCommand_) {
+            afterCommand_();
+        }
 #if LIVELOOPING_HAS_PROFILE_IO
+        repaintForCommand(event, command);
+#else
+        repaint();
+#endif
+        return true;
+    }
+
+#if LIVELOOPING_HAS_PROFILE_IO
+    void repaintIds(std::initializer_list<const char*> ids)
+    {
+        for (const auto* id : ids) {
+            repaintWidget(id);
+        }
+    }
+
+    void repaintNumberedIds(const char* prefix, int first, int last)
+    {
+        for (int index = first; index <= last; ++index) {
+            repaintWidget((juce::String(prefix) + juce::String(index)).toStdString());
+        }
+    }
+
+    void repaintSelectedTrackControls()
+    {
+        repaintNumberedIds("record_t", 1, loop_rigger::core::kTracksPerLooper);
+        repaintNumberedIds("select_t", 1, loop_rigger::core::kTracksPerLooper);
+        repaintNumberedIds("vol_pan_t", 1, loop_rigger::core::kTracksPerLooper);
+        repaintNumberedIds("mute_", 1, 4);
+        repaintNumberedIds("mute_", 9, 12);
+        repaintWidget("bottom_record");
+    }
+
+    void repaintForCommand(const WidgetEvent& event, const loop_rigger::core::ControllerCommand& command)
+    {
+        using loop_rigger::core::CommandType;
+
+        switch (command.type) {
+        case CommandType::SelectInputPreset:
+            repaintNumberedIds("preset_", 1, loop_rigger::core::kInputPresetsPerPage);
+            return;
+        case CommandType::SelectInputPresetPage:
+            repaintNumberedIds("page_", 1, loop_rigger::core::kInputPresetPages);
+            return;
+        case CommandType::SelectLooper:
+            repaintNumberedIds("looper_", 1, loop_rigger::core::kLoopers);
+            repaintSelectedTrackControls();
+            return;
+        case CommandType::SelectSampleLength:
+            repaintIds({"sample_length_1", "sample_length_2", "sample_length_4", "sample_length_8", "sample_length_16", "sample_length_32", "sample_length_64", "sample_length_128"});
+            return;
+        case CommandType::SelectClockDivision:
+            repaintNumberedIds("top_grid_", 1, loop_rigger::core::kClockDivisions);
+            return;
+        case CommandType::SetTempo:
+            repaintWidget("master_tempo");
+            return;
+        case CommandType::ToggleTrackRecording:
+        case CommandType::ClearTrack:
+        case CommandType::ToggleTrackMute:
+        case CommandType::ToggleTrackInvert:
+        case CommandType::ToggleTrackSelection:
+        case CommandType::SetTrackVolume:
+        case CommandType::SetTrackPan:
+            repaintSelectedTrackControls();
+            return;
+        case CommandType::ToggleLooperMute:
+            repaintNumberedIds("mute_", 5, 8);
+            return;
+        case CommandType::ToggleLooperInvert:
+            repaintNumberedIds("mute_", 13, 16);
+            return;
+        case CommandType::SetLooperVolume:
+            repaintNumberedIds("vol_pan_l", 1, loop_rigger::core::kLoopers);
+            return;
+        case CommandType::StartTransport:
+        case CommandType::StopTransport:
+        case CommandType::RestartAllLoopers:
+            repaintIds({"transport_start", "transport_stop", "restart_all_loopers"});
+            return;
+        case CommandType::SelectRoutingSource:
+            repaintIds({"routing_mic", "routing_synth", "routing_looper", "routing_looper_2", "routing_looper_3", "routing_looper_4", "routing_looper_all", "routing_recording_bus"});
+            return;
+        case CommandType::SelectCenterFxSlot:
+            repaintNumberedIds("center_fx_slot_", 1, loop_rigger::core::kCenterFxSlots);
+            return;
+        case CommandType::SelectCenterFxBank:
+            repaintNumberedIds("center_fx_bank_", 1, loop_rigger::core::kCenterFxBanks);
+            return;
+        case CommandType::TriggerRemixerMode:
+            repaintNumberedIds("remixer_mode_", 1, loop_rigger::core::kRemixerModes);
+            return;
+        case CommandType::TriggerAnimationSlot:
+            repaintNumberedIds("animation_", 1, loop_rigger::core::kAnimationSlots);
+            return;
+        case CommandType::TriggerPresetSlot:
+            repaintIds({"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"});
+            return;
+        case CommandType::TriggerSamplerSlot:
+        case CommandType::ClearSamplerSlot:
+            repaintNumberedIds("sampler_slot_", 1, loop_rigger::core::kSamplerSlots);
+            return;
+        case CommandType::StartResampleSelectedLooper:
+        case CommandType::StartResampleAllLoopers:
+        case CommandType::StopResampling:
+            repaintIds({"resample_selected", "resample_all"});
+            repaintSelectedTrackControls();
+            return;
+        case CommandType::ResetLooper:
+        case CommandType::ResetAll:
+            repaintAllLayoutWidgets();
+            return;
+        case CommandType::SetInputVolume:
+        case CommandType::SetInputFxLevel:
+        case CommandType::SetInputFxParameter:
+        case CommandType::ToggleInputFxHold:
+        case CommandType::SelectRoutingTarget:
+        case CommandType::SetCenterFxParameter:
+        case CommandType::SetCenterFxJoystick:
+        case CommandType::TriggerRemixerMacro:
+        case CommandType::SetSidechainParameter:
+        case CommandType::SetTopFxParameter:
+        case CommandType::SetMasterParameter:
+            repaintWidget(event.widgetId);
+            return;
+        }
+    }
+
+    void repaintAllLayoutWidgets()
+    {
+        if (!layout_.has_value()) {
+            for (auto& control : controls_) {
+                if (control.component != nullptr) {
+                    control.component->repaint();
+                }
+            }
+            return;
+        }
+
+        ensureLayoutCaches();
+        for (const auto index : layoutWidgetElementIndices_) {
+            repaint(layoutVisualBounds_[index]);
+            ++widgetRepaints_;
+            repaintAreaPixels_ += static_cast<std::int64_t>(layoutVisualBounds_[index].getWidth())
+                * static_cast<std::int64_t>(layoutVisualBounds_[index].getHeight());
+            nextProfilePaintClip_ = nextProfilePaintClip_.isEmpty()
+                ? layoutVisualBounds_[index]
+                : nextProfilePaintClip_.getUnion(layoutVisualBounds_[index]);
+        }
+    }
+
     void setupEditToolbar()
     {
         editModeButton_ = makeToolbarButton("Edit");
@@ -2277,6 +2917,11 @@ private:
 
     LiveLoopingEngine& engine_;
     MidiMapper mapper_;
+    std::function<bool(const loop_rigger::core::ControllerCommand&)> beforeCommand_;
+    std::function<void()> afterCommand_;
+    const loop_rigger::audio::RealtimeTelemetry* telemetry_ = nullptr;
+    std::array<float, loop_rigger::core::kTracksPerLooper> lastTapeProgress_{{-1.0F, -1.0F, -1.0F, -1.0F}};
+    int lastTelemetryLooper_ = -1;
     SurfaceKind kind_ = SurfaceKind::Kaoss;
 #if LIVELOOPING_HAS_PROFILE_IO
     std::optional<ControlSurfaceLayout> layout_;
@@ -2331,15 +2976,22 @@ std::unique_ptr<ProfileSurfaceComponent> makeProfileSurface(
     ControllerProfile profile,
     const char* profileFileName,
     const char* layoutFileName,
-    bool showEditToolbar = true);
+    bool showEditToolbar = true,
+    std::function<bool(const loop_rigger::core::ControllerCommand&)> beforeCommand = {},
+    std::function<void()> afterCommand = {},
+    const loop_rigger::audio::RealtimeTelemetry* telemetry = nullptr);
 
 class ProductComponent final : public juce::AudioAppComponent,
-                               private juce::Timer {
+                               private juce::Timer,
+                               private juce::AsyncUpdater {
 public:
     explicit ProductComponent(LiveLoopingEngine& engine)
         : engine_(engine)
     {
         showDebugSnapshot_ = std::getenv("LIVELOOPING_SHOW_DEBUG_SNAPSHOT") != nullptr;
+        midiBridge_->setInputAvailableCallback([this] {
+            triggerAsyncUpdate();
+        });
 
         title_.setText("LiveLooping host", juce::dontSendNotification);
         title_.setFont(juce::Font(juce::FontOptions(18.0F, juce::Font::bold)));
@@ -2353,6 +3005,18 @@ public:
         setupToggle(loop4Enabled_, "Looper 4", true, false);
         setupToggle(sidechainEnabled_, "Sidechain", true);
         setupToggle(resampleEnabled_, "Resample", false);
+        audioSettingsButton_.setButtonText("Audio I/O");
+        audioSettingsButton_.setWantsKeyboardFocus(false);
+        audioSettingsButton_.onClick = [this] {
+            showAudioSettings();
+        };
+        addAndMakeVisible(audioSettingsButton_);
+        midiSettingsButton_.setButtonText("MIDI I/O");
+        midiSettingsButton_.setWantsKeyboardFocus(false);
+        midiSettingsButton_.onClick = [this] {
+            showMidiSettings();
+        };
+        addAndMakeVisible(midiSettingsButton_);
 
         masterGain_.setSliderStyle(juce::Slider::LinearHorizontal);
         masterGain_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 20);
@@ -2367,6 +3031,27 @@ public:
         masterGainLabel_.setColour(juce::Label::textColourId, juce::Colours::white);
         addAndMakeVisible(masterGainLabel_);
 
+        tempo_.setSliderStyle(juce::Slider::LinearHorizontal);
+        tempo_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 72, 20);
+        tempo_.setRange(loop_rigger::core::kMinTempoBpm, loop_rigger::core::kMaxTempoBpm, 1.0);
+        tempo_.setValue(engine_.state().transport.bpm, juce::dontSendNotification);
+        tempo_.onValueChange = [this] {
+            loop_rigger::core::ControllerCommand command;
+            command.controller = loop_rigger::core::ControllerId::PseudoGui;
+            command.type = loop_rigger::core::CommandType::SetTempo;
+            command.value = static_cast<float>(tempo_.getValue());
+            if (!audioStateQueue_.canPush()) {
+                return;
+            }
+            engine_.handle(command);
+            publishAudioState();
+        };
+        addAndMakeVisible(tempo_);
+
+        tempoLabel_.setText("BPM", juce::dontSendNotification);
+        tempoLabel_.setColour(juce::Label::textColourId, juce::Colours::white);
+        addAndMakeVisible(tempoLabel_);
+
         status_.setColour(juce::Label::textColourId, juce::Colours::white);
         status_.setJustificationType(juce::Justification::centredLeft);
         status_.setFont(juce::Font(juce::FontOptions(14.0F)));
@@ -2379,20 +3064,33 @@ public:
             addAndMakeVisible(snapshot_);
         }
 
-        micSurface_ = makeProfileSurface(engine_, makeMicKaossPadProfile(), "kaoss_mic.json", "kaoss_pad.json", false);
-        yaeltexSurface_ = makeProfileSurface(engine_, makeYaeltexLiveLoopingProfile(), "yaeltex_livelooping.json", "yaeltex_livelooping.json", false);
-        synthSurface_ = makeProfileSurface(engine_, makeSynthKaossPadProfile(), "kaoss_synth.json", "kaoss_pad.json", false);
+        const auto beforeCommand = [this](const auto& command) {
+            return prepareRecordingForCommand(command);
+        };
+        const auto afterCommand = [this] {
+            publishAudioState();
+        };
+        micSurface_ = makeProfileSurface(engine_, makeMicKaossPadProfile(), "kaoss_mic.json", "kaoss_pad.json", false, beforeCommand, afterCommand, &latestTelemetry_);
+        yaeltexSurface_ = makeProfileSurface(engine_, makeYaeltexLiveLoopingProfile(), "yaeltex_livelooping.json", "yaeltex_livelooping.json", false, beforeCommand, afterCommand, &latestTelemetry_);
+        synthSurface_ = makeProfileSurface(engine_, makeSynthKaossPadProfile(), "kaoss_synth.json", "kaoss_pad.json", false, beforeCommand, afterCommand, &latestTelemetry_);
         addAndMakeVisible(*micSurface_);
         addAndMakeVisible(*yaeltexSurface_);
         addAndMakeVisible(*synthSurface_);
+        autoConnectMidi();
 
         runtime_ = loop_rigger::audio::buildHostGraphRuntime(loop_rigger::audio::makeDefaultLiveLoopingGraphSpec());
-        setAudioChannels(0, 2);
-        startTimerHz(4);
+        setAudioChannels(2, 2);
+        preferAsioIfAvailable();
+        tryApplyLowLatencyAudioSetup(128);
+        startTimerHz(24);
     }
 
     ~ProductComponent() override
     {
+        clearMidiFeedback();
+        midiBridge_->close();
+        midiBridge_->setInputAvailableCallback({});
+        cancelPendingUpdate();
         shutdownAudio();
     }
 
@@ -2406,10 +3104,16 @@ public:
         audioEnabled_.setBounds(row.removeFromLeft(86));
         sidechainEnabled_.setBounds(row.removeFromLeft(112));
         resampleEnabled_.setBounds(row.removeFromLeft(106));
+        audioSettingsButton_.setBounds(row.removeFromLeft(104));
+        row.removeFromLeft(8);
+        midiSettingsButton_.setBounds(row.removeFromLeft(104));
 
         row = controls.removeFromTop(32);
         masterGainLabel_.setBounds(row.removeFromLeft(70));
         masterGain_.setBounds(row.removeFromLeft(260));
+        row.removeFromLeft(16);
+        tempoLabel_.setBounds(row.removeFromLeft(46));
+        tempo_.setBounds(row.removeFromLeft(230));
         row.removeFromLeft(16);
         status_.setBounds(row);
 
@@ -2430,10 +3134,29 @@ public:
         synthSurface_->setBounds(synthBounds);
     }
 
+    void paint(juce::Graphics& graphics) override
+    {
+        graphics.fillAll(juce::Colour(0xff090909));
+    }
+
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override
     {
         sampleRate_.store(sampleRate);
         sampleCounter_.store(0);
+        lastAudioBlockSamples_ = 0;
+        loopTapeEngine_.reset();
+        audioStateQueue_.reset();
+        telemetryQueue_.reset();
+        droppedAudioStates_.store(0);
+        droppedTelemetry_.store(0);
+        latestTelemetry_ = {};
+        telemetryPublishAccumulator_ = 0;
+        realtimeAudioState_ = makeRealtimeAudioState(engine_.state());
+        loopTapeEngine_.synchronize(realtimeAudioState_);
+        constexpr auto rollingHistorySeconds = 8.0;
+        inputCapture_.prepare(std::max(
+            samplesPerBlockExpected,
+            static_cast<int>(std::ceil(sampleRate * rollingHistorySeconds))));
         buffers_ = loop_rigger::audio::makeHostGraphBuffers(runtime_, {2, samplesPerBlockExpected});
         compensation_ = loop_rigger::audio::makeHostGraphFeedbackCompensationState(runtime_, {2, samplesPerBlockExpected});
     }
@@ -2445,20 +3168,24 @@ public:
             return;
         }
 
+        captureInputBlock(*output, bufferToFill.startSample, bufferToFill.numSamples);
         output->clear(bufferToFill.startSample, bufferToFill.numSamples);
+        consumeAudioStateUpdates(sampleCounter_.load(), lastAudioBlockSamples_);
+        lastAudioBlockSamples_ = bufferToFill.numSamples;
         if (!audioEnabledValue_.load() || !runtime_.errors.empty()) {
             return;
         }
 
         buffers_.config.blockSize = bufferToFill.numSamples;
         loop_rigger::audio::clearHostGraphBuffers(buffers_);
-        const auto desiredResample = resampleEnabledValue_.load();
+        const auto& engineState = realtimeAudioState_;
+        const auto desiredResample = resampleEnabledValue_.load() || engineState.resampleMode != loop_rigger::core::ResampleMode::Off;
         if (audioRuntimeResampleActive_ != desiredResample) {
             loop_rigger::audio::setRuntimeRouteActive(runtime_, "one_shot_sampler_to_recording_bus", desiredResample);
             audioRuntimeResampleActive_ = desiredResample;
         }
 
-        fillGraphSources(bufferToFill.numSamples);
+        fillGraphSources(bufferToFill.numSamples, engineState, desiredResample);
         const auto result = desiredResample
             ? loop_rigger::audio::processHostGraphRuntime(runtime_, buffers_, compensation_)
             : loop_rigger::audio::processHostGraphRuntime(runtime_, buffers_);
@@ -2475,8 +3202,12 @@ public:
             }
             audioPeak_.store(result.masterPeak * gain);
         }
+        addDirectRecordingMonitor(*output, bufferToFill.startSample, bufferToFill.numSamples, engineState, masterGainValue_.load());
 
-        sampleCounter_.fetch_add(bufferToFill.numSamples);
+        if (engineState.transportPlaying) {
+            sampleCounter_.fetch_add(bufferToFill.numSamples);
+        }
+        publishRealtimeTelemetry(bufferToFill.numSamples);
     }
 
     void releaseResources() override
@@ -2521,6 +3252,895 @@ private:
         return current + (target - current) * static_cast<float>(coefficient);
     }
 
+    void showAudioSettings()
+    {
+        auto selector = std::make_unique<AudioIoPanel>(*this);
+        selector->setSize(620, 460);
+        juce::CallOutBox::launchAsynchronously(std::move(selector), audioSettingsButton_.getScreenBounds(), nullptr);
+    }
+
+    void showMidiSettings()
+    {
+        auto selector = std::make_unique<MidiIoPanel>(*this);
+        selector->setSize(700, 540);
+        juce::CallOutBox::launchAsynchronously(std::move(selector), midiSettingsButton_.getScreenBounds(), nullptr);
+    }
+
+    void autoConnectMidi()
+    {
+        const auto inputs = midiBridge_->availableInputs();
+        const auto outputs = midiBridge_->availableOutputs();
+        const auto findYaeltex = [](const auto& devices) {
+            for (const auto& device : devices) {
+                const auto description = juce::String(device.name + " " + device.identifier);
+                if (description.containsIgnoreCase("yaeltex") || device.name == "LIVELOOPING") {
+                    return device.identifier;
+                }
+            }
+            return std::string{};
+        };
+        const auto input = midiAuto_ ? findYaeltex(inputs) : midiInputIdentifier_;
+        const auto output = midiAuto_ ? findYaeltex(outputs) : midiOutputIdentifier_;
+        const auto present = [](const auto& devices, const auto& id) {
+            return std::any_of(devices.begin(), devices.end(), [&](const auto& d) { return d.identifier == id; });
+        };
+        if ((!midiBridge_->inputName().empty() && !present(inputs, midiInputIdentifier_))
+            || (!midiBridge_->outputName().empty() && !present(outputs, midiOutputIdentifier_))) {
+            midiBridge_->close();
+            midiFeedbackDiff_.reset();
+        }
+        if (input == midiInputIdentifier_ && output == midiOutputIdentifier_
+            && (input.empty() || !midiBridge_->inputName().empty())
+            && (output.empty() || !midiBridge_->outputName().empty()))
+            return;
+        if (!input.empty() || !output.empty()) {
+            applyMidiSetup(input, output, true);
+        }
+    }
+
+    bool applyMidiSetup(const std::string& inputIdentifier, const std::string& outputIdentifier, bool automatic = false)
+    {
+        if (!automatic)
+            midiAuto_ = false;
+        if (outputIdentifier != midiOutputIdentifier_)
+            clearMidiFeedback();
+        // Explicit Apply must also recover stale handles with unchanged USB IDs.
+        if (!automatic)
+            midiBridge_->close();
+        midiInputIdentifier_ = inputIdentifier;
+        midiOutputIdentifier_ = outputIdentifier;
+        if (midiBridge_->outputName().empty() || outputIdentifier != activeOutput_)
+            midiFeedbackDiff_.reset();
+        activeOutput_ = outputIdentifier;
+        if (inputIdentifier.empty() && outputIdentifier.empty()) {
+            midiBridge_->close();
+            return true;
+        }
+        return midiBridge_->open(inputIdentifier, outputIdentifier);
+    }
+
+    juce::String midiDeviceStatus() const
+    {
+        const auto diagnostics = midiBridge_->inputDiagnostics();
+        const auto lastSize = (diagnostics.lastMessage >> 24U) & 0xffU;
+        const auto lastStatus = (diagnostics.lastMessage >> 16U) & 0xffU;
+        const auto lastData1 = (diagnostics.lastMessage >> 8U) & 0xffU;
+        const auto lastData2 = diagnostics.lastMessage & 0xffU;
+        auto status = juce::String("midi in ")
+            + (midiBridge_->inputName().empty() ? "none" : juce::String(midiBridge_->inputName()))
+            + " [" + juce::String(midiInputIdentifier_) + "]\nout "
+            + (midiBridge_->outputName().empty() ? "none" : juce::String(midiBridge_->outputName()))
+            + " [" + juce::String(midiOutputIdentifier_) + "]\ncallbacks "
+            + juce::String(static_cast<juce::int64>(diagnostics.callbackMessages))
+            + " decoded " + juce::String(static_cast<juce::int64>(diagnostics.decodedMessages))
+            + " unsupported " + juce::String(static_cast<juce::int64>(diagnostics.unsupportedMessages))
+            + " rx " + juce::String(midiReceived_)
+            + " bound " + juce::String(midiBound_)
+            + " commands " + juce::String(midiCommands_)
+            + " unbound " + juce::String(midiUnbound_)
+            + " tx " + juce::String(midiSent_)
+            + " failed " + juce::String(midiSendFailures_)
+            + " drops " + juce::String(static_cast<juce::int64>(midiBridge_->droppedInputEvents()));
+        if (diagnostics.callbackMessages > 0) {
+            status += "\nlast size " + juce::String(lastSize)
+                + " bytes " + juce::String::toHexString(static_cast<int>(lastStatus)).paddedLeft('0', 2)
+                + " " + juce::String::toHexString(static_cast<int>(lastData1)).paddedLeft('0', 2)
+                + " " + juce::String::toHexString(static_cast<int>(lastData2)).paddedLeft('0', 2);
+        }
+        if (lastUnboundMidi_.has_value()) {
+            const auto& event = lastUnboundMidi_.value();
+            status += "\nlast unbound "
+                + juce::String(event.type == loop_rigger::control::MidiMessageType::ControlChange ? "cc" : "note")
+                + " channel " + juce::String(event.channel + 1)
+                + " number " + juce::String(event.number)
+                + " value " + juce::String(event.value);
+        }
+        if (!midiBridge_->lastError().empty()) {
+            status += " error: " + juce::String(midiBridge_->lastError());
+        }
+        return status;
+    }
+
+    void drainMidiInput()
+    {
+        MidiEvent event;
+        while (midiBridge_->popInput(event)) {
+            ++midiReceived_;
+            const auto result = yaeltexSurface_->dispatchMidi(event);
+            if (midiHistory_.size() == 1000)
+                midiHistory_.pop_back();
+            midiHistory_.push_front("#" + juce::String(midiReceived_)
+                + " " + juce::String(juce::Time::getMillisecondCounter()) + "ms ch "
+                + juce::String(event.channel + 1)
+                + (event.type == loop_rigger::control::MidiMessageType::ControlChange ? " CC " : " Note ")
+                + juce::String(event.number) + " value " + juce::String(event.value)
+                + (result.commandApplied ? " applied" : result.bound ? " bound/no command" : " unbound"));
+            if (result.bound) {
+                ++midiBound_;
+            } else {
+                ++midiUnbound_;
+                lastUnboundMidi_ = event;
+            }
+            if (result.commandApplied) {
+                ++midiCommands_;
+            }
+        }
+    }
+
+    void publishMidiFeedback()
+    {
+        if (midiBridge_->outputName().empty()) {
+            return;
+        }
+        const auto snapshot = yaeltexSurface_->midiFeedbackSnapshot();
+        const auto changes = midiFeedbackDiff_.changes(snapshot);
+        for (const auto& feedback : changes) {
+            if (midiBridge_->send(feedback.binding, feedback.value)) {
+                midiFeedbackDiff_.markSent(feedback);
+                ++midiSent_;
+            } else {
+                ++midiSendFailures_;
+            }
+        }
+    }
+
+    void clearMidiFeedback()
+    {
+        if (midiBridge_->outputName().empty() || yaeltexSurface_ == nullptr) {
+            return;
+        }
+        for (const auto& feedback : yaeltexSurface_->midiFeedbackSnapshot(true)) {
+            midiBridge_->send(feedback.binding, feedback.value);
+        }
+        midiFeedbackDiff_.reset();
+    }
+
+    bool hasAudioDeviceType(const juce::String& typeName)
+    {
+        for (const auto* type : deviceManager.getAvailableDeviceTypes()) {
+            if (type != nullptr && type->getTypeName() == typeName) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    juce::StringArray availableAudioDeviceTypes()
+    {
+        juce::StringArray result;
+        for (const auto* type : deviceManager.getAvailableDeviceTypes()) {
+            if (type != nullptr) {
+                result.add(type->getTypeName());
+            }
+        }
+        return result;
+    }
+
+    juce::StringArray availableAudioDevices(bool input)
+    {
+        auto* type = deviceManager.getCurrentDeviceTypeObject();
+        if (type == nullptr) {
+            return {};
+        }
+        type->scanForDevices();
+        return type->getDeviceNames(input);
+    }
+
+    juce::String audioDeviceListDebug(bool input)
+    {
+        auto devices = availableAudioDevices(input);
+        if (devices.isEmpty()) {
+            return "[]";
+        }
+
+        juce::StringArray quoted;
+        for (const auto& device : devices) {
+            quoted.add("'" + device + "'");
+        }
+        return "[" + quoted.joinIntoString("|") + "]";
+    }
+
+    static juce::BigInteger firstChannels(int count)
+    {
+        juce::BigInteger channels;
+        if (count > 0) {
+            channels.setRange(0, count, true);
+        }
+        return channels;
+    }
+
+    juce::String probeAudioDevice(const juce::String& inputDevice, const juce::String& outputDevice)
+    {
+        auto* type = deviceManager.getCurrentDeviceTypeObject();
+        if (type == nullptr) {
+            return "probe: no current type";
+        }
+
+        const auto deviceName = outputDevice.isNotEmpty() ? outputDevice : inputDevice;
+        if (deviceName.isEmpty()) {
+            return "probe: no selected device";
+        }
+
+        type->scanForDevices();
+
+        struct ProbeCase {
+            const char* label;
+            int inputs;
+            int outputs;
+            double sampleRate;
+            int bufferSize;
+        };
+
+        constexpr std::array cases {
+            ProbeCase { "2x2 48k/128", 2, 2, 48000.0, 128 },
+            ProbeCase { "1x2 48k/128", 1, 2, 48000.0, 128 },
+            ProbeCase { "0x2 48k/128", 0, 2, 48000.0, 128 },
+            ProbeCase { "2x2 default", 2, 2, 0.0, 0 },
+            ProbeCase { "1x2 default", 1, 2, 0.0, 0 },
+            ProbeCase { "0x2 default", 0, 2, 0.0, 0 },
+        };
+
+        juce::String result = "probe '" + deviceName + "'";
+        for (const auto& test : cases) {
+            auto probe = std::unique_ptr<juce::AudioIODevice>(type->createDevice(deviceName, deviceName));
+            if (probe == nullptr) {
+                probe = std::unique_ptr<juce::AudioIODevice>(type->createDevice(deviceName, {}));
+            }
+            if (probe == nullptr) {
+                probe = std::unique_ptr<juce::AudioIODevice>(type->createDevice({}, deviceName));
+            }
+            if (probe == nullptr) {
+                result += "\n  " + juce::String(test.label) + ": createDevice failed";
+                continue;
+            }
+
+            auto error = probe->open(
+                firstChannels(test.inputs),
+                firstChannels(test.outputs),
+                test.sampleRate,
+                test.bufferSize);
+            if (error.isEmpty()) {
+                error = "ok " + juce::String(probe->getCurrentBufferSizeSamples())
+                    + "s/" + juce::String(static_cast<int>(probe->getCurrentSampleRate())) + "Hz";
+            }
+            probe->close();
+            result += "\n  " + juce::String(test.label) + ": " + error;
+        }
+        return result;
+    }
+
+    void applyAudioDeviceType(const juce::String& typeName)
+    {
+        if (typeName.isEmpty()) {
+            return;
+        }
+
+        lastAudioSetupError_.clear();
+        if (deviceManager.getCurrentAudioDeviceType() != typeName) {
+            deviceManager.setCurrentAudioDeviceType(typeName, true);
+        }
+        tryOpenFirstDeviceForCurrentType();
+        tryApplyLowLatencyAudioSetup(128);
+    }
+
+    void applyAudioDeviceSetup(
+        const juce::String& inputDevice,
+        const juce::String& outputDevice,
+        double sampleRate,
+        int bufferSize)
+    {
+        const auto asio = deviceManager.getCurrentAudioDeviceType() == "ASIO";
+        auto selectedInput = inputDevice;
+        auto selectedOutput = outputDevice;
+        if (asio && selectedInput != selectedOutput) {
+            const auto sharedDevice = selectedOutput.isNotEmpty() ? selectedOutput : selectedInput;
+            selectedInput = sharedDevice;
+            selectedOutput = sharedDevice;
+        }
+
+        auto setup = deviceManager.getAudioDeviceSetup();
+        setup.inputDeviceName = selectedInput;
+        setup.outputDeviceName = selectedOutput;
+        if (sampleRate > 0.0) {
+            setup.sampleRate = sampleRate;
+        }
+        if (bufferSize > 0) {
+            setup.bufferSize = bufferSize;
+        }
+
+        lastAudioSetupAttempt_ = "attempt in '" + setup.inputDeviceName + "' out '" + setup.outputDeviceName + "'";
+        lastAudioSetupError_ = deviceManager.setAudioDeviceSetup(setup, true);
+        if (asio && lastAudioSetupError_.containsIgnoreCase("No such device")) {
+            const auto sharedDevice = setup.outputDeviceName.isNotEmpty() ? setup.outputDeviceName : setup.inputDeviceName;
+            if (sharedDevice.isNotEmpty()) {
+                lastAudioSetupError_ = deviceManager.initialise(2, 2, nullptr, false, sharedDevice + "*");
+                if (lastAudioSetupError_.isEmpty() && (sampleRate > 0.0 || bufferSize > 0)) {
+                    auto fallbackSetup = deviceManager.getAudioDeviceSetup();
+                    if (sampleRate > 0.0) {
+                        fallbackSetup.sampleRate = sampleRate;
+                    }
+                    if (bufferSize > 0) {
+                        fallbackSetup.bufferSize = bufferSize;
+                    }
+                    lastAudioSetupError_ = deviceManager.setAudioDeviceSetup(fallbackSetup, true);
+                }
+            }
+        }
+    }
+
+    void tryOpenFirstDeviceForCurrentType()
+    {
+        auto* type = deviceManager.getCurrentDeviceTypeObject();
+        if (type == nullptr) {
+            return;
+        }
+
+        type->scanForDevices();
+        const auto outputs = type->getDeviceNames(false);
+        const auto inputs = type->hasSeparateInputsAndOutputs() ? type->getDeviceNames(true) : outputs;
+        const auto output = !outputs.isEmpty() ? outputs[0] : juce::String();
+        const auto input = !inputs.isEmpty() ? inputs[0] : output;
+        applyAudioDeviceSetup(input, output, 48000.0, 128);
+    }
+
+    void preferAsioIfAvailable()
+    {
+        if (asioPreferenceAttempted_) {
+            return;
+        }
+        asioPreferenceAttempted_ = true;
+
+#if JUCE_WINDOWS
+        if (!hasAudioDeviceType("ASIO") || deviceManager.getCurrentAudioDeviceType() == "ASIO") {
+            return;
+        }
+
+        deviceManager.setCurrentAudioDeviceType("ASIO", true);
+        auto* device = deviceManager.getCurrentAudioDevice();
+        if (device == nullptr) {
+            tryOpenFirstDeviceForCurrentType();
+        }
+#endif
+    }
+
+    void tryApplyLowLatencyAudioSetup(int preferredMaxBufferSamples)
+    {
+        auto* device = deviceManager.getCurrentAudioDevice();
+        if (device == nullptr) {
+            return;
+        }
+
+        const auto availableBuffers = device->getAvailableBufferSizes();
+        auto bestBuffer = 0;
+        for (const auto candidate : availableBuffers) {
+            if (candidate <= 0) {
+                continue;
+            }
+            if (bestBuffer == 0 || std::abs(candidate - preferredMaxBufferSamples) < std::abs(bestBuffer - preferredMaxBufferSamples)) {
+                bestBuffer = candidate;
+            }
+        }
+
+        if (bestBuffer <= 0 || bestBuffer == device->getCurrentBufferSizeSamples()) {
+            return;
+        }
+
+        auto setup = deviceManager.getAudioDeviceSetup();
+        setup.bufferSize = bestBuffer;
+        const auto error = deviceManager.setAudioDeviceSetup(setup, true);
+        if (error.isNotEmpty()) {
+            lastAudioSetupError_ = error;
+        }
+    }
+
+    juce::String audioDeviceStatus()
+    {
+        auto* device = deviceManager.getCurrentAudioDevice();
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        auto prefix = "type '" + deviceManager.getCurrentAudioDeviceType()
+            + "' setup in '" + setup.inputDeviceName
+            + "' out '" + setup.outputDeviceName + "' "
+            + lastAudioSetupAttempt_ + " ";
+        if (device == nullptr) {
+            auto status = prefix + "device none";
+            if (deviceManager.getCurrentAudioDeviceType() == "ASIO") {
+                status += " asio in " + audioDeviceListDebug(true) + " out " + audioDeviceListDebug(false);
+            }
+            if (lastAudioSetupError_.isNotEmpty()) {
+                status += " audio setup: " + lastAudioSetupError_;
+            }
+            return status;
+        }
+
+        const auto sampleRate = device->getCurrentSampleRate();
+        const auto bufferSize = device->getCurrentBufferSizeSamples();
+        const auto bufferMs = sampleRate > 0.0 ? (static_cast<double>(bufferSize) * 1000.0 / sampleRate) : 0.0;
+        auto status = prefix
+            + device->getName()
+            + " "
+            + juce::String(bufferSize)
+            + "s/"
+            + juce::String(bufferMs, 1)
+            + "ms";
+        if (lastAudioSetupError_.isNotEmpty()) {
+            status += " audio setup: " + lastAudioSetupError_;
+        }
+        return status;
+    }
+
+    class MidiIoPanel final : public juce::Component,
+                              private juce::Timer {
+    public:
+        explicit MidiIoPanel(ProductComponent& owner)
+            : owner_(owner)
+        {
+            setupRow(inputLabel_, input_, "Input");
+            setupRow(outputLabel_, output_, "Output");
+
+            refreshButton_.setButtonText("Refresh");
+            refreshButton_.onClick = [this] { refresh(); };
+            addAndMakeVisible(refreshButton_);
+
+            applyButton_.setButtonText("Apply");
+            applyButton_.onClick = [this] {
+                owner_.applyMidiSetup(selectedIdentifier(input_, inputs_), selectedIdentifier(output_, outputs_));
+                refreshStatus();
+            };
+            addAndMakeVisible(applyButton_);
+
+            copyHistory_.setButtonText("Copy history");
+            copyHistory_.onClick = [this] {
+                juce::String history;
+                for (const auto& line : owner_.midiHistory_)
+                    history << line << "\n";
+                juce::SystemClipboard::copyTextToClipboard(history);
+            };
+            addAndMakeVisible(copyHistory_);
+            debug_.setMultiLine(true);
+            debug_.setReadOnly(true);
+            debug_.setScrollbarsShown(true);
+            debug_.setCaretVisible(false);
+            debug_.setFont(juce::Font(juce::FontOptions(13.0F)));
+            debug_.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+            debug_.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0x20202020));
+            addAndMakeVisible(debug_);
+
+            refresh();
+            startTimerHz(2);
+        }
+
+        void resized() override
+        {
+            auto bounds = getLocalBounds().reduced(18);
+            layoutRow(bounds, inputLabel_, input_);
+            layoutRow(bounds, outputLabel_, output_);
+            auto actions = bounds.removeFromTop(34);
+            applyButton_.setBounds(actions.removeFromRight(110));
+            actions.removeFromRight(10);
+            refreshButton_.setBounds(actions.removeFromRight(110));
+            copyHistory_.setBounds(actions.removeFromLeft(135));
+            bounds.removeFromTop(10);
+            debug_.setBounds(bounds);
+        }
+
+    private:
+        static void setupRow(juce::Label& label, juce::ComboBox& combo, const juce::String& text)
+        {
+            label.setText(text, juce::dontSendNotification);
+            label.setColour(juce::Label::textColourId, juce::Colours::white);
+            combo.setTextWhenNothingSelected("none");
+        }
+
+        void setupRow(juce::Label& label, juce::ComboBox& combo, const char* text)
+        {
+            setupRow(label, combo, juce::String(text));
+            addAndMakeVisible(label);
+            addAndMakeVisible(combo);
+        }
+
+        static void layoutRow(juce::Rectangle<int>& bounds, juce::Label& label, juce::ComboBox& combo)
+        {
+            auto row = bounds.removeFromTop(42);
+            label.setBounds(row.removeFromLeft(90));
+            combo.setBounds(row);
+            bounds.removeFromTop(8);
+        }
+
+        static void fillDevices(
+            juce::ComboBox& combo,
+            const std::vector<loop_rigger::midi_io::MidiDeviceInfo>& devices,
+            const std::string& selectedIdentifier)
+        {
+            combo.clear(juce::dontSendNotification);
+            combo.addItem("none", 1);
+            combo.setSelectedId(1, juce::dontSendNotification);
+            for (std::size_t index = 0; index < devices.size(); ++index) {
+                auto label = juce::String(devices[index].name);
+                if (devices[index].identifier != devices[index].name) {
+                    label += " [" + juce::String(devices[index].identifier) + "]";
+                }
+                combo.addItem(label, static_cast<int>(index) + 2);
+                if (devices[index].identifier == selectedIdentifier) {
+                    combo.setSelectedId(static_cast<int>(index) + 2, juce::dontSendNotification);
+                }
+            }
+        }
+
+        static std::string selectedIdentifier(
+            const juce::ComboBox& combo,
+            const std::vector<loop_rigger::midi_io::MidiDeviceInfo>& devices)
+        {
+            const auto index = combo.getSelectedId() - 2;
+            if (index < 0 || index >= static_cast<int>(devices.size())) {
+                return {};
+            }
+            return devices[static_cast<std::size_t>(index)].identifier;
+        }
+
+
+        void refresh()
+        {
+            inputs_ = owner_.midiBridge_->availableInputs();
+            outputs_ = owner_.midiBridge_->availableOutputs();
+            fillDevices(input_, inputs_, owner_.midiInputIdentifier_);
+            fillDevices(output_, outputs_, owner_.midiOutputIdentifier_);
+            refreshStatus();
+        }
+
+        void refreshStatus()
+        {
+            if (!debug_.getHighlightedRegion().isEmpty())
+                return;
+            if (lastReceived_ == owner_.midiReceived_ && lastStatus_ == owner_.midiDeviceStatus())
+                return;
+            lastReceived_ = owner_.midiReceived_;
+            lastStatus_ = owner_.midiDeviceStatus();
+            auto status = lastStatus_;
+            for (const auto& line : owner_.midiHistory_)
+                status << "\n" << line;
+            if (debug_.getText() != status) {
+                debug_.setText(status, juce::dontSendNotification);
+            }
+        }
+
+        void timerCallback() override
+        {
+            refreshStatus();
+        }
+
+        ProductComponent& owner_;
+        juce::Label inputLabel_;
+        juce::Label outputLabel_;
+        juce::ComboBox input_;
+        juce::ComboBox output_;
+        juce::TextButton copyHistory_;
+        int lastReceived_ = -1;
+        juce::String lastStatus_;
+        juce::TextButton refreshButton_;
+        juce::TextButton applyButton_;
+        juce::TextEditor debug_;
+        std::vector<loop_rigger::midi_io::MidiDeviceInfo> inputs_;
+        std::vector<loop_rigger::midi_io::MidiDeviceInfo> outputs_;
+    };
+
+    class AudioIoPanel final : public juce::Component,
+                               private juce::Timer {
+    public:
+        explicit AudioIoPanel(ProductComponent& owner)
+            : owner_(owner)
+        {
+            addRow(typeLabel_, type_, "Type");
+            addRow(inputLabel_, input_, "Input");
+            addRow(outputLabel_, output_, "Output");
+            addRow(rateLabel_, sampleRate_, "Sample rate");
+            addRow(bufferLabel_, bufferSize_, "Buffer");
+
+            test_.setButtonText("Test");
+            test_.onClick = [this] {
+                owner_.deviceManager.playTestSound();
+            };
+            addAndMakeVisible(test_);
+
+            controlPanel_.setButtonText("Panel");
+            controlPanel_.onClick = [this] {
+                if (auto* device = owner_.deviceManager.getCurrentAudioDevice()) {
+                    if (device->hasControlPanel()) {
+                        device->showControlPanel();
+                        refresh();
+                    }
+                }
+            };
+            addAndMakeVisible(controlPanel_);
+
+            apply_.setButtonText("Apply");
+            apply_.onClick = [this] {
+                applySelectedSetup();
+            };
+            addAndMakeVisible(apply_);
+
+            probe_.setButtonText("Probe");
+            probe_.onClick = [this] {
+                lastProbe_ = owner_.probeAudioDevice(comboText(input_), comboText(output_));
+                setDebugText(owner_.audioDeviceStatus() + "\n" + lastProbe_);
+            };
+            addAndMakeVisible(probe_);
+
+            debug_.setMultiLine(true);
+            debug_.setReadOnly(true);
+            debug_.setScrollbarsShown(true);
+            debug_.setCaretVisible(false);
+            debug_.setPopupMenuEnabled(true);
+            debug_.setFont(juce::Font(juce::FontOptions(13.0F)));
+            debug_.setColour(juce::TextEditor::textColourId, juce::Colour(0xffffd6d6));
+            debug_.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0x20202020));
+            debug_.setColour(juce::TextEditor::outlineColourId, juce::Colour(0x558fa0a6));
+            addAndMakeVisible(debug_);
+
+            type_.onChange = [this] {
+                if (updating_) {
+                    return;
+                }
+                owner_.applyAudioDeviceType(comboText(type_));
+                refresh();
+            };
+            input_.onChange = [this] {
+                if (!updating_) {
+                    if (owner_.deviceManager.getCurrentAudioDeviceType() == "ASIO") {
+                        output_.setSelectedId(input_.getSelectedId(), juce::dontSendNotification);
+                    }
+                    applySelectedSetup();
+                }
+            };
+            output_.onChange = [this] {
+                if (!updating_) {
+                    if (owner_.deviceManager.getCurrentAudioDeviceType() == "ASIO") {
+                        input_.setSelectedId(output_.getSelectedId(), juce::dontSendNotification);
+                    }
+                    applySelectedSetup();
+                }
+            };
+            sampleRate_.onChange = [this] {
+                if (!updating_) {
+                    applySelectedSetup();
+                }
+            };
+            bufferSize_.onChange = [this] {
+                if (!updating_) {
+                    applySelectedSetup();
+                }
+            };
+
+            refresh();
+            startTimerHz(2);
+        }
+
+        void resized() override
+        {
+            auto bounds = getLocalBounds().reduced(18);
+            layoutRow(bounds, typeLabel_, type_);
+            layoutRow(bounds, inputLabel_, input_);
+            layoutRow(bounds, outputLabel_, output_);
+            layoutRow(bounds, rateLabel_, sampleRate_);
+            layoutRow(bounds, bufferLabel_, bufferSize_);
+            bounds.removeFromTop(8);
+            auto actions = bounds.removeFromTop(32);
+            test_.setBounds(actions.removeFromRight(96));
+            actions.removeFromRight(10);
+            controlPanel_.setBounds(actions.removeFromRight(96));
+            actions.removeFromRight(10);
+            apply_.setBounds(actions.removeFromRight(96));
+            actions.removeFromRight(10);
+            probe_.setBounds(actions.removeFromRight(96));
+            bounds.removeFromTop(10);
+            debug_.setBounds(bounds);
+        }
+
+    private:
+        static void addItems(juce::ComboBox& box, const juce::StringArray& items)
+        {
+            box.clear(juce::dontSendNotification);
+            auto id = 1;
+            for (const auto& item : items) {
+                box.addItem(item, id++);
+            }
+        }
+
+        static juce::String comboText(const juce::ComboBox& box)
+        {
+            auto trimmed = box.getText().trim();
+            if ((trimmed.isEmpty() || trimmed == "none" || trimmed == "<< none >>") && box.getSelectedItemIndex() >= 0) {
+                trimmed = box.getItemText(box.getSelectedItemIndex()).trim();
+            }
+            if (trimmed.isEmpty() || trimmed == "none" || trimmed == "<< none >>") {
+                return {};
+            }
+            return trimmed;
+        }
+
+        static void selectText(juce::ComboBox& box, const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            for (int id = 1; id <= box.getNumItems(); ++id) {
+                if (box.getItemText(id - 1) == trimmed || box.getItemText(id - 1).startsWith(trimmed)) {
+                    box.setSelectedId(id, juce::dontSendNotification);
+                    return;
+                }
+            }
+            box.setText(trimmed, juce::dontSendNotification);
+        }
+
+        static void selectTextOrFirst(juce::ComboBox& box, const juce::String& text)
+        {
+            if (text.trim().isNotEmpty()) {
+                selectText(box, text);
+            } else if (box.getNumItems() > 0) {
+                box.setSelectedItemIndex(0, juce::dontSendNotification);
+            } else {
+                box.setText({}, juce::dontSendNotification);
+            }
+        }
+
+        static void setupComboRow(juce::Label& label, juce::ComboBox& combo, const juce::String& text)
+        {
+            label.setText(text, juce::dontSendNotification);
+            label.setColour(juce::Label::textColourId, juce::Colours::white);
+            combo.setTextWhenNothingSelected("none");
+        }
+
+        void addRow(juce::Label& label, juce::ComboBox& combo, const juce::String& text)
+        {
+            setupComboRow(label, combo, text);
+            addAndMakeVisible(label);
+            addAndMakeVisible(combo);
+        }
+
+        static void layoutRow(juce::Rectangle<int>& bounds, juce::Label& label, juce::ComboBox& combo)
+        {
+            auto row = bounds.removeFromTop(42);
+            label.setBounds(row.removeFromLeft(110));
+            combo.setBounds(row);
+            bounds.removeFromTop(8);
+        }
+
+        void refresh()
+        {
+            const juce::ScopedValueSetter<bool> scoped(updating_, true);
+            addItems(type_, owner_.availableAudioDeviceTypes());
+            selectText(type_, owner_.deviceManager.getCurrentAudioDeviceType());
+
+            const auto inputs = owner_.availableAudioDevices(true);
+            const auto outputs = owner_.availableAudioDevices(false);
+            addItems(input_, inputs);
+            addItems(output_, outputs);
+
+            const auto setup = owner_.deviceManager.getAudioDeviceSetup();
+            selectTextOrFirst(input_, setup.inputDeviceName);
+            selectTextOrFirst(output_, setup.outputDeviceName);
+
+            juce::StringArray rates;
+            juce::StringArray buffers;
+            if (auto* device = owner_.deviceManager.getCurrentAudioDevice()) {
+                for (const auto rate : device->getAvailableSampleRates()) {
+                    rates.add(juce::String(static_cast<int>(rate)) + " Hz");
+                }
+                for (const auto buffer : device->getAvailableBufferSizes()) {
+                    const auto ms = device->getCurrentSampleRate() > 0.0
+                        ? static_cast<double>(buffer) * 1000.0 / device->getCurrentSampleRate()
+                        : 0.0;
+                    buffers.add(juce::String(buffer) + " samples (" + juce::String(ms, 1) + " ms)");
+                }
+            }
+            addItems(sampleRate_, rates);
+            addItems(bufferSize_, buffers);
+            controlPanel_.setEnabled(owner_.deviceManager.getCurrentAudioDevice() != nullptr
+                && owner_.deviceManager.getCurrentAudioDevice()->hasControlPanel());
+            if (setup.sampleRate > 0.0) {
+                selectText(sampleRate_, juce::String(static_cast<int>(setup.sampleRate)) + " Hz");
+            }
+            if (setup.bufferSize > 0) {
+                selectText(bufferSize_, juce::String(setup.bufferSize) + " samples");
+            }
+            setDebugText(currentDebugText());
+        }
+
+        void applySelectedSetup()
+        {
+            auto rate = 0.0;
+            auto buffer = 0;
+            const auto rateText = comboText(sampleRate_);
+            const auto bufferText = comboText(bufferSize_);
+            if (rateText.isNotEmpty()) {
+                rate = rateText.getDoubleValue();
+            }
+            if (bufferText.isNotEmpty()) {
+                buffer = bufferText.getIntValue();
+            }
+
+            const auto inputDevice = comboText(input_);
+            const auto outputDevice = comboText(output_);
+            owner_.applyAudioDeviceSetup(inputDevice, outputDevice, rate, buffer);
+            if (owner_.deviceManager.getCurrentAudioDeviceType() == "ASIO"
+                && owner_.deviceManager.getCurrentAudioDevice() == nullptr) {
+                lastProbe_ = owner_.probeAudioDevice(inputDevice, outputDevice);
+            } else {
+                lastProbe_.clear();
+            }
+            refresh();
+        }
+
+        void timerCallback() override
+        {
+            setDebugText(currentDebugText());
+        }
+
+        juce::String currentDebugText() const
+        {
+            auto text = owner_.audioDeviceStatus();
+            if (lastProbe_.isNotEmpty()) {
+                text += "\n" + lastProbe_;
+            }
+            return text;
+        }
+
+        void setDebugText(const juce::String& text)
+        {
+            if (debug_.getText() != text) {
+                debug_.setText(text, juce::dontSendNotification);
+            }
+        }
+
+        ProductComponent& owner_;
+        juce::Label typeLabel_;
+        juce::Label inputLabel_;
+        juce::Label outputLabel_;
+        juce::Label rateLabel_;
+        juce::Label bufferLabel_;
+        juce::ComboBox type_;
+        juce::ComboBox input_;
+        juce::ComboBox output_;
+        juce::ComboBox sampleRate_;
+        juce::ComboBox bufferSize_;
+        juce::TextButton test_;
+        juce::TextButton controlPanel_;
+        juce::TextButton apply_;
+        juce::TextButton probe_;
+        juce::TextEditor debug_;
+        juce::String lastProbe_;
+        bool updating_ = false;
+    };
+
+    static bool isPlayableTrack(loop_rigger::core::TrackState state)
+    {
+        return state == loop_rigger::core::TrackState::Recording
+            || state == loop_rigger::core::TrackState::Playing
+            || state == loop_rigger::core::TrackState::Resampling;
+    }
+
+    static std::string trackNodeId(int looper, int track)
+    {
+        return "looper_" + std::to_string(looper + 1) + "_track_" + std::to_string(track + 1);
+    }
+
     void setupToggle(juce::ToggleButton& button, const juce::String& text, bool initialValue, bool visible = true)
     {
         button.setButtonText(text);
@@ -2554,52 +4174,127 @@ private:
         block[1][static_cast<std::size_t>(sample)] += right;
     }
 
-    void fillGraphSources(int samples)
+    void captureInputBlock(const juce::AudioBuffer<float>& buffer, int startSample, int samples)
     {
-        auto* track1 = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "looper_1_track_1");
-        auto* track2 = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "looper_2_track_1");
-        auto* track3 = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "looper_3_track_1");
-        auto* track4 = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "looper_4_track_1");
+        const auto* left = buffer.getNumChannels() > 0 ? buffer.getReadPointer(0, startSample) : nullptr;
+        const auto* right = buffer.getNumChannels() > 1 ? buffer.getReadPointer(1, startSample) : nullptr;
+        inputPeak_.store(inputCapture_.pushBlock(left, right, samples));
+    }
+
+    static bool hasActiveRecording(const loop_rigger::audio::RealtimeAudioState& state)
+    {
+        for (const auto& looper : state.loopers) {
+            for (const auto& track : looper.tracks) {
+                if (track.state == loop_rigger::core::TrackState::Recording || track.state == loop_rigger::core::TrackState::Resampling) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void addDirectRecordingMonitor(
+        juce::AudioBuffer<float>& output,
+        int startSample,
+        int samples,
+        const loop_rigger::audio::RealtimeAudioState& state,
+        float masterGain)
+    {
+        if (output.getNumChannels() <= 0) {
+            return;
+        }
+
+        const auto targetGain = hasActiveRecording(state) ? state.micVolume : 0.0F;
+        const auto rate = sampleRate_.load();
+        for (int sample = 0; sample < samples; ++sample) {
+            monitorGain_ = smoothGain(monitorGain_, targetGain, rate);
+            if (monitorGain_ <= 0.0001F) {
+                continue;
+            }
+            const auto input = inputCapture_.currentBlockFrame(sample);
+            const auto left = input.left * monitorGain_ * masterGain;
+            const auto right = input.right * monitorGain_ * masterGain;
+            output.addSample(0, startSample + sample, clamp(left));
+            if (output.getNumChannels() > 1) {
+                output.addSample(1, startSample + sample, clamp(right));
+            }
+        }
+    }
+
+    void fillGraphSources(int samples, const loop_rigger::audio::RealtimeAudioState& state, bool desiredResample)
+    {
+        std::array<std::array<loop_rigger::audio::AudioBlock*, loop_rigger::core::kTracksPerLooper>, loop_rigger::core::kLoopers> trackBuffers{};
+        for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
+            for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {
+                trackBuffers[looper][track] = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, trackNodeId(looper, track));
+            }
+        }
         auto* sampler = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "one_shot_sampler");
         const auto rate = sampleRate_.load();
+        if (state.restartGeneration != lastRestartGeneration_) {
+            sampleCounter_.store(0);
+            lastRestartGeneration_ = state.restartGeneration;
+        }
         const auto start = sampleCounter_.load();
-        constexpr double bpm = 124.0;
+        const auto bpm = std::max(1.0F, state.bpm);
+        const auto transportGain = state.transportPlaying ? 1.0F : 0.0F;
+        bool samplerPlaying = desiredResample;
+        for (const auto& slot : state.samplerSlots) {
+            samplerPlaying = samplerPlaying || slot.playing || slot.loaded;
+        }
 
         for (int sample = 0; sample < samples; ++sample) {
             const auto absoluteSample = start + sample;
             const auto time = static_cast<double>(absoluteSample) / rate;
             const auto beat = time * bpm / 60.0;
             const auto sidechain = sidechainValue_.load() ? duck(beat) : 1.0F;
-            loop1Gain_ = smoothGain(loop1Gain_, loop1Value_.load() ? 1.0F : 0.0F, rate);
-            loop2Gain_ = smoothGain(loop2Gain_, loop2Value_.load() ? 1.0F : 0.0F, rate);
-            loop3Gain_ = smoothGain(loop3Gain_, loop3Value_.load() ? 1.0F : 0.0F, rate);
-            loop4Gain_ = smoothGain(loop4Gain_, loop4Value_.load() ? 1.0F : 0.0F, rate);
-            samplerGain_ = smoothGain(samplerGain_, resampleEnabledValue_.load() ? 1.0F : 0.0F, rate);
 
-            if (loop1Gain_ > 0.0001F && track1 != nullptr) {
-                const auto note = (std::fmod(beat, 4.0) > 2.0) ? 73.416 : 55.0;
-                const auto env = gate(beat, 0.0, 0.62) + gate(beat, 1.5, 0.5) + gate(beat, 2.5, 0.5) + gate(beat, 3.5, 0.35);
-                const auto value = sine(2.0 * kPi * note * time) * 0.26F * env * loop1Gain_;
-                addToBlock(*track1, sample, value * 0.55F, value * 0.45F);
+            for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
+                const auto& looperState = state.loopers[looper];
+                for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {
+                    auto* block = trackBuffers[looper][track];
+                    if (block == nullptr) {
+                        continue;
+                    }
+
+                    const auto& trackState = looperState.tracks[track];
+                    const auto audible = transportGain > 0.0F
+                        && isPlayableTrack(trackState.state)
+                        && !looperState.muted
+                        && !trackState.muted;
+                    const auto targetGain = audible ? looperState.volume * trackState.volume : 0.0F;
+                    trackGains_[looper][track] = smoothGain(trackGains_[looper][track], targetGain, rate);
+                    if (trackGains_[looper][track] <= 0.0001F
+                        && trackState.state != loop_rigger::core::TrackState::Recording
+                        && trackState.state != loop_rigger::core::TrackState::Resampling) {
+                        continue;
+                    }
+
+                    const auto input = inputCapture_.currentBlockFrame(sample);
+                    const auto tapeFrame = loopTapeEngine_.processTrackSample(
+                        trackState,
+                        looper,
+                        track,
+                        absoluteSample,
+                        input,
+                        state.micVolume);
+                    auto left = tapeFrame.left;
+                    auto right = tapeFrame.right;
+                    if (looperState.inverted || trackState.inverted) {
+                        left = -left;
+                        right = -right;
+                    }
+                    if (looper == 1 || looper == 2) {
+                        left *= sidechain;
+                        right *= sidechain;
+                    }
+                    left *= trackGains_[looper][track];
+                    right *= trackGains_[looper][track];
+                    const auto pan = juce::jlimit(0.0F, 1.0F, trackState.pan);
+                    addToBlock(*block, sample, left * (1.0F - pan * 0.55F), right * (0.45F + pan * 0.55F));
+                }
             }
-            if (loop2Gain_ > 0.0001F && track2 != nullptr) {
-                const auto pad = (
-                    sine(2.0 * kPi * 220.0 * time)
-                    + sine(2.0 * kPi * 261.626 * time)
-                    + sine(2.0 * kPi * 329.628 * time)) * 0.055F * sidechain * loop2Gain_;
-                addToBlock(*track2, sample, pad * 0.4F, pad * 0.7F);
-            }
-            if (loop3Gain_ > 0.0001F && track3 != nullptr) {
-                const auto env = gate(beat, 0.25, 0.24) + gate(beat, 1.0, 0.24) + gate(beat, 1.75, 0.24) + gate(beat, 2.75, 0.24);
-                const auto vibrato = 1.0 + 0.004 * std::sin(2.0 * kPi * 5.0 * time);
-                const auto value = sine(2.0 * kPi * 440.0 * vibrato * time) * 0.12F * env * loop3Gain_;
-                addToBlock(*track3, sample, value * 0.35F, value * 0.65F);
-            }
-            if (loop4Gain_ > 0.0001F && track4 != nullptr) {
-                const auto env = gate(beat, 0.75, 0.12) + gate(beat, 2.25, 0.12);
-                const auto value = sine(2.0 * kPi * 880.0 * time) * 0.08F * env * loop4Gain_;
-                addToBlock(*track4, sample, value * 0.2F, value * 0.8F);
-            }
+            samplerGain_ = smoothGain(samplerGain_, samplerPlaying ? 1.0F : 0.0F, rate);
             if (samplerGain_ > 0.0001F && sampler != nullptr) {
                 const auto local = std::fmod(beat + 64.0, 1.0);
                 if (local < 0.12) {
@@ -2614,11 +4309,33 @@ private:
 
     void timerCallback() override
     {
+        drainMidiInput();
+        publishMidiFeedback();
+        drainRealtimeTelemetry();
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - lastMidiScan_ >= 2000U) {
+            lastMidiScan_ = now;
+            autoConnectMidi();
+        }
+        loopTapeEngine_.reclaimUnusedStorage();
+        const auto& state = engine_.state();
+        if (std::abs(static_cast<float>(tempo_.getValue()) - state.transport.bpm) > 0.01F) {
+            tempo_.setValue(state.transport.bpm, juce::dontSendNotification);
+        }
         std::ostringstream status;
         status << "peak " << juce::String(audioPeak_.load(), 3)
+               << "  in " << juce::String(inputPeak_.load(), 3)
                << "  sr " << static_cast<int>(sampleRate_.load())
                << "  graph errors " << runtime_.errors.size()
-               << "  resample " << (resampleEnabledValue_.load() ? "on" : "off");
+               << "  state drops " << droppedAudioStates_.load()
+               << "  telemetry drops " << droppedTelemetry_.load()
+               << "  transport " << (state.transport.playing ? "play" : "stop")
+               << "  L" << state.selectedLooper + 1
+               << "  bpm " << juce::String(state.transport.bpm, 1)
+               << "  " << state.selectedSampleLengthBars << "bar"
+               << "  resample " << loop_rigger::core::toString(state.resampleMode)
+               << "  midi " << (midiBridge_->inputName().empty() ? "off" : midiBridge_->inputName())
+               << "  " << audioDeviceStatus();
         const auto nextStatus = juce::String(status.str());
         if (nextStatus != lastStatus_) {
             lastStatus_ = nextStatus;
@@ -2635,7 +4352,7 @@ private:
              << "sample rate: " << static_cast<int>(sampleRate_.load()) << "\n"
              << "master peak: " << audioPeak_.load() << "\n"
              << "routing graph errors: " << runtime_.errors.size() << "\n"
-             << "resample route: " << (resampleEnabledValue_.load() ? "enabled" : "off") << "\n";
+             << "resample route: " << ((resampleEnabledValue_.load() || state.resampleMode != loop_rigger::core::ResampleMode::Off) ? "enabled" : "off") << "\n";
         const auto nextSnapshot = juce::String(text.str());
         if (nextSnapshot != lastSnapshot_) {
             lastSnapshot_ = nextSnapshot;
@@ -2643,10 +4360,130 @@ private:
         }
     }
 
+    void handleAsyncUpdate() override
+    {
+        drainMidiInput();
+        publishMidiFeedback();
+    }
+
+    bool prepareRecordingForCommand(const loop_rigger::core::ControllerCommand& command)
+    {
+        if (!audioStateQueue_.canPush()) {
+            return false;
+        }
+        if (command.type != loop_rigger::core::CommandType::ToggleTrackRecording) {
+            return true;
+        }
+
+        const auto& state = engine_.state();
+        const auto looper = juce::jlimit(0, loop_rigger::core::kLoopers - 1, state.selectedLooper);
+        const auto track = juce::jlimit(0, loop_rigger::core::kTracksPerLooper - 1, command.index);
+        const auto current = state.loopers[looper].tracks[track].state;
+        if (current == loop_rigger::core::TrackState::Recording
+            || current == loop_rigger::core::TrackState::Resampling) {
+            return true;
+        }
+
+        return loopTapeEngine_.prepareRecording({
+            looper,
+            track,
+            state.selectedSampleLengthBars,
+            state.transport.bpm,
+            sampleRate_.load()
+        });
+    }
+
+    static loop_rigger::audio::RealtimeAudioState makeRealtimeAudioState(
+        const loop_rigger::core::EngineState& state)
+    {
+        loop_rigger::audio::RealtimeAudioState result;
+        result.micVolume = state.mic.volume;
+        result.transportPlaying = state.transport.playing;
+        result.restartGeneration = state.transport.restartGeneration;
+        result.bpm = state.transport.bpm;
+        result.resampleMode = state.resampleMode;
+        for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
+            const auto& sourceLooper = state.loopers[looper];
+            auto& targetLooper = result.loopers[looper];
+            targetLooper.volume = sourceLooper.volume;
+            targetLooper.muted = sourceLooper.muted;
+            targetLooper.inverted = sourceLooper.inverted;
+            for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {
+                const auto& sourceTrack = sourceLooper.tracks[track];
+                auto& targetTrack = targetLooper.tracks[track];
+                targetTrack.state = sourceTrack.state;
+                targetTrack.sampleLengthBars = sourceTrack.sampleLengthBars;
+                targetTrack.volume = sourceTrack.volume;
+                targetTrack.pan = sourceTrack.pan;
+                targetTrack.muted = sourceTrack.muted;
+                targetTrack.inverted = sourceTrack.inverted;
+            }
+        }
+        for (int slot = 0; slot < loop_rigger::core::kSamplerSlots; ++slot) {
+            result.samplerSlots[slot].loaded = state.sampler.slots[slot].loaded;
+            result.samplerSlots[slot].playing = state.sampler.slots[slot].playing;
+        }
+        return result;
+    }
+
+    void publishAudioState()
+    {
+        if (!audioStateQueue_.push(makeRealtimeAudioState(engine_.state()))) {
+            droppedAudioStates_.fetch_add(1);
+        }
+    }
+
+    void consumeAudioStateUpdates(int currentTransportSample, int preRollSamples) noexcept
+    {
+        loop_rigger::audio::RealtimeAudioState next;
+        while (audioStateQueue_.pop(next)) {
+            if (next.restartGeneration != lastRestartGeneration_) {
+                currentTransportSample = 0;
+                sampleCounter_.store(0);
+                lastRestartGeneration_ = next.restartGeneration;
+            }
+            loopTapeEngine_.synchronize(next, {
+                &inputCapture_,
+                currentTransportSample,
+                preRollSamples,
+                next.micVolume
+            });
+            realtimeAudioState_ = next;
+        }
+    }
+
+    void publishRealtimeTelemetry(int processedSamples) noexcept
+    {
+        const auto interval = std::max(1, static_cast<int>(sampleRate_.load() / 30.0));
+        telemetryPublishAccumulator_ += std::max(0, processedSamples);
+        if (telemetryPublishAccumulator_ < interval) {
+            return;
+        }
+        telemetryPublishAccumulator_ %= interval;
+        if (!telemetryQueue_.push(loopTapeEngine_.telemetry(sampleCounter_.load()))) {
+            droppedTelemetry_.fetch_add(1);
+        }
+    }
+
+    void drainRealtimeTelemetry()
+    {
+        loop_rigger::audio::RealtimeTelemetry next;
+        while (telemetryQueue_.pop(next)) {
+            latestTelemetry_ = next;
+        }
+    }
+
     LiveLoopingEngine& engine_;
     loop_rigger::audio::HostGraphRuntime runtime_;
     loop_rigger::audio::HostGraphBuffers buffers_;
     loop_rigger::audio::HostGraphFeedbackCompensationState compensation_;
+    loop_rigger::audio::LoopTapeEngine loopTapeEngine_;
+    loop_rigger::audio::RealtimeStateQueue audioStateQueue_;
+    loop_rigger::audio::RealtimeAudioState realtimeAudioState_;
+    loop_rigger::audio::RealtimeTelemetryQueue telemetryQueue_;
+    loop_rigger::audio::RealtimeTelemetry latestTelemetry_;
+    loop_rigger::audio::RollingInputBuffer inputCapture_;
+    std::unique_ptr<loop_rigger::midi_io::MidiDeviceBridge> midiBridge_ = loop_rigger::midi_io::makeJuceMidiDeviceBridge();
     juce::Label title_;
     juce::ToggleButton audioEnabled_;
     juce::ToggleButton loop1Enabled_;
@@ -2655,8 +4492,12 @@ private:
     juce::ToggleButton loop4Enabled_;
     juce::ToggleButton sidechainEnabled_;
     juce::ToggleButton resampleEnabled_;
+    juce::TextButton audioSettingsButton_;
+    juce::TextButton midiSettingsButton_;
     juce::Label masterGainLabel_;
     juce::Slider masterGain_;
+    juce::Label tempoLabel_;
+    juce::Slider tempo_;
     juce::Label status_;
     juce::TextEditor snapshot_;
     std::unique_ptr<ProfileSurfaceComponent> micSurface_;
@@ -2673,15 +4514,36 @@ private:
     std::atomic<bool> resampleEnabledValue_{false};
     std::atomic<float> masterGainValue_{0.7F};
     std::atomic<float> audioPeak_{0.0F};
-    float loop1Gain_ = 1.0F;
-    float loop2Gain_ = 1.0F;
-    float loop3Gain_ = 1.0F;
-    float loop4Gain_ = 1.0F;
+    std::atomic<float> inputPeak_{0.0F};
+    std::atomic<int> droppedAudioStates_{0};
+    std::atomic<int> droppedTelemetry_{0};
+    loop_rigger::midi_io::MidiFeedbackDiff midiFeedbackDiff_;
+    std::string midiInputIdentifier_;
+    std::string midiOutputIdentifier_;
+    int midiReceived_ = 0;
+    bool midiAuto_ = true;
+    juce::uint32 lastMidiScan_ = 0;
+    std::string activeOutput_;
+    std::deque<juce::String> midiHistory_;
+    int midiBound_ = 0;
+    int midiCommands_ = 0;
+    int midiUnbound_ = 0;
+    int midiSent_ = 0;
+    int midiSendFailures_ = 0;
+    std::optional<MidiEvent> lastUnboundMidi_;
+    std::array<std::array<float, loop_rigger::core::kTracksPerLooper>, loop_rigger::core::kLoopers> trackGains_{};
+    int lastRestartGeneration_ = 0;
+    int lastAudioBlockSamples_ = 0;
+    int telemetryPublishAccumulator_ = 0;
     float samplerGain_ = 0.0F;
+    float monitorGain_ = 0.0F;
     juce::String lastStatus_;
     juce::String lastSnapshot_;
     bool showDebugSnapshot_ = false;
     bool audioRuntimeResampleActive_ = false;
+    bool asioPreferenceAttempted_ = false;
+    juce::String lastAudioSetupAttempt_;
+    juce::String lastAudioSetupError_;
 };
 
 std::unique_ptr<ProfileSurfaceComponent> makeProfileSurface(
@@ -2689,17 +4551,20 @@ std::unique_ptr<ProfileSurfaceComponent> makeProfileSurface(
     ControllerProfile profile,
     const char* profileFileName,
     const char* layoutFileName,
-    bool showEditToolbar)
+    bool showEditToolbar,
+    std::function<bool(const loop_rigger::core::ControllerCommand&)> beforeCommand,
+    std::function<void()> afterCommand,
+    const loop_rigger::audio::RealtimeTelemetry* telemetry)
 {
 #if LIVELOOPING_HAS_PROFILE_IO
     profile = loadProfileOrFallback(profileFileName, std::move(profile));
     const auto layoutPath = std::string(LIVELOOPING_LAYOUT_DIR) + "/" + layoutFileName;
-    return std::make_unique<ProfileSurfaceComponent>(engine, std::move(profile), loadOptionalLayout(layoutFileName), layoutPath, showEditToolbar);
+    return std::make_unique<ProfileSurfaceComponent>(engine, std::move(profile), std::move(beforeCommand), std::move(afterCommand), telemetry, loadOptionalLayout(layoutFileName), layoutPath, showEditToolbar);
 #else
     juce::ignoreUnused(profileFileName);
     juce::ignoreUnused(layoutFileName);
     juce::ignoreUnused(showEditToolbar);
-    return std::make_unique<ProfileSurfaceComponent>(engine, std::move(profile));
+    return std::make_unique<ProfileSurfaceComponent>(engine, std::move(profile), std::move(beforeCommand), std::move(afterCommand), telemetry);
 #endif
 }
 

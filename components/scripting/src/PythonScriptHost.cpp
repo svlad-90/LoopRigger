@@ -165,6 +165,7 @@ bool parseCommandType(const std::string& value, core::CommandType& result)
         {"toggle_input_fx_hold", core::CommandType::ToggleInputFxHold},
         {"set_input_fx_parameter", core::CommandType::SetInputFxParameter},
         {"select_clock_division", core::CommandType::SelectClockDivision},
+        {"set_tempo", core::CommandType::SetTempo},
         {"select_looper", core::CommandType::SelectLooper},
         {"select_sample_length", core::CommandType::SelectSampleLength},
         {"toggle_track_recording", core::CommandType::ToggleTrackRecording},

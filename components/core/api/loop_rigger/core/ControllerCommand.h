@@ -24,6 +24,7 @@ enum class CommandType {
     ToggleInputFxHold,
     SetInputFxParameter,
     SelectClockDivision,
+    SetTempo,
     SelectLooper,
     SelectSampleLength,
     ToggleTrackRecording,

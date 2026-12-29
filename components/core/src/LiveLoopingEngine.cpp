@@ -1,6 +1,7 @@
 #include "loop_rigger/core/LiveLoopingEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -20,6 +21,19 @@ int clampIndex(int value, int limit)
 float clampLevel(float value)
 {
     return std::clamp(value, 0.0F, 1.0F);
+}
+
+float clampTempo(float value)
+{
+    return std::clamp(value, kMinTempoBpm, kMaxTempoBpm);
+}
+
+float commandTempo(float value)
+{
+    if (value >= 0.0F && value <= 1.0F) {
+        return kMinTempoBpm + value * (kMaxTempoBpm - kMinTempoBpm);
+    }
+    return value;
 }
 
 } // namespace
@@ -78,14 +92,28 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         state_.yaeltex.selectedClockDivision = clampIndex(command.index, kClockDivisions);
         appendEvent("clock division selected: " + std::to_string(state_.yaeltex.selectedClockDivision + 1));
         break;
-    case CommandType::SelectLooper:
-        state_.selectedLooper = clampIndex(command.index, kLoopers);
+    case CommandType::SetTempo:
+        state_.transport.bpm = clampTempo(commandTempo(command.value));
+        appendEvent("tempo: " + std::to_string(state_.transport.bpm));
+        break;
+    case CommandType::SelectLooper: {
+        const auto looperIndex = clampIndex(command.index, kLoopers);
+        if (state_.selectedLooper != looperIndex) {
+            for (auto& track : state_.loopers[state_.selectedLooper].tracks) {
+                if (track.state == TrackState::Recording || track.state == TrackState::Resampling) {
+                    track.state = TrackState::Playing;
+                }
+            }
+        }
+        state_.selectedLooper = looperIndex;
         appendEvent("looper selected: " + std::to_string(state_.selectedLooper + 1));
         break;
-    case CommandType::SelectSampleLength:
-        state_.selectedSampleLengthBeats = std::max(1, command.index);
-        appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBeats) + " beats");
+    }
+    case CommandType::SelectSampleLength: {
+        state_.selectedSampleLengthBars = std::max(1, command.index);
+        appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBars) + " bars");
         break;
+    }
     case CommandType::ToggleTrackRecording: {
         const auto trackIndex = clampIndex(command.index, kTracksPerLooper);
         auto& track = state_.loopers[state_.selectedLooper].tracks[trackIndex];
@@ -94,8 +122,9 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             state_.resampleMode = ResampleMode::Off;
             appendEvent("track stopped: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1));
         } else {
+            state_.transport.playing = true;
             stopOtherRecordings(state_.selectedLooper, trackIndex);
-            track.sampleLengthBeats = state_.selectedSampleLengthBeats;
+            track.sampleLengthBars = state_.selectedSampleLengthBars;
             track.state = state_.resampleMode == ResampleMode::Off ? TrackState::Recording : TrackState::Resampling;
             appendEvent("track started: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1) + " as " + toString(track.state));
         }
@@ -280,10 +309,11 @@ std::string LiveLoopingEngine::renderTextSnapshot() const
     out << "Synth page=" << state_.synth.selectedPage + 1 << " preset=" << state_.synth.selectedPreset + 1
         << " vol=" << state_.synth.volume << " fx=" << state_.synth.fxLevel << " hold=" << (state_.synth.fxHold ? "yes" : "no") << "\n";
     out << "Selected looper=" << state_.selectedLooper + 1
-        << " sampleLength=" << state_.selectedSampleLengthBeats
+        << " sampleLengthBars=" << state_.selectedSampleLengthBars
         << " resample=" << toString(state_.resampleMode) << "\n";
     out << "Transport playing=" << (state_.transport.playing ? "yes" : "no")
-        << " restartGeneration=" << state_.transport.restartGeneration << "\n";
+        << " restartGeneration=" << state_.transport.restartGeneration
+        << " bpm=" << state_.transport.bpm << "\n";
     out << "Routing source=" << toString(state_.routing.source)
         << " target=" << toString(state_.routing.target)
         << " centerFx=slot " << state_.centerFx.selectedSlot + 1
@@ -305,7 +335,7 @@ std::string LiveLoopingEngine::renderTextSnapshot() const
         for (int track = 0; track < kTracksPerLooper; ++track) {
             const auto& trackState = state_.loopers[looper].tracks[track];
             out << "T" << track + 1 << "=" << toString(trackState.state)
-                << "/" << trackState.sampleLengthBeats << "b";
+                << "/" << trackState.sampleLengthBars << "bar";
             if (trackState.muted) {
                 out << "m";
             }
@@ -355,7 +385,7 @@ void LiveLoopingEngine::resetLooper(int looperIndex)
     auto& looper = state_.loopers[clampIndex(looperIndex, kLoopers)];
     looper = LooperState{};
     for (auto& track : looper.tracks) {
-        track.sampleLengthBeats = state_.selectedSampleLengthBeats;
+        track.sampleLengthBars = state_.selectedSampleLengthBars;
     }
 }
 
@@ -372,6 +402,20 @@ void LiveLoopingEngine::stopOtherRecordings(int looperIndex, int trackIndex)
             }
         }
     }
+}
+
+void LiveLoopingEngine::completeTrackRecording(int looperIndex, int trackIndex)
+{
+    const auto safeLooper = clampIndex(looperIndex, kLoopers);
+    const auto safeTrack = clampIndex(trackIndex, kTracksPerLooper);
+    auto& track = state_.loopers[safeLooper].tracks[safeTrack];
+    if (track.state != TrackState::Recording && track.state != TrackState::Resampling) {
+        return;
+    }
+
+    track.state = TrackState::Playing;
+    state_.resampleMode = ResampleMode::Off;
+    appendEvent("track completed: L" + std::to_string(safeLooper + 1) + " T" + std::to_string(safeTrack + 1));
 }
 
 std::string toString(ControllerId controller)

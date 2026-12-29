@@ -23,6 +23,9 @@ constexpr int kRemixerModes = 24;
 constexpr int kAnimationSlots = 8;
 constexpr int kPresetSlots = 8;
 constexpr int kSidechainParameters = 8;
+constexpr float kMinTempoBpm = 80.0F;
+constexpr float kMaxTempoBpm = 180.0F;
+constexpr float kDefaultTempoBpm = 124.0F;
 
 enum class TrackState {
     Empty,
@@ -67,7 +70,7 @@ struct InputControllerState {
 
 struct TrackStateData {
     TrackState state = TrackState::Empty;
-    int sampleLengthBeats = 4;
+    int sampleLengthBars = 4;
     float volume = 0.8F;
     float pan = 0.5F;
     bool muted = false;
@@ -85,6 +88,7 @@ struct LooperState {
 struct TransportState {
     bool playing = false;
     int restartGeneration = 0;
+    float bpm = kDefaultTempoBpm;
 };
 
 struct RoutingState {
@@ -132,7 +136,7 @@ struct EngineState {
     MasterState master;
     YaeltexSurfaceState yaeltex;
     int selectedLooper = 0;
-    int selectedSampleLengthBeats = 4;
+    int selectedSampleLengthBars = 4;
     ResampleMode resampleMode = ResampleMode::Off;
     std::vector<std::string> eventLog;
 };

@@ -14,6 +14,7 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <tuple>
 
 using loop_rigger::core::CommandType;
 using loop_rigger::core::ControllerCommand;
@@ -54,6 +55,29 @@ void expect(bool condition, const std::string& message)
     if (!condition) {
         ++failures;
         std::cerr << "FAIL: " << message << "\n";
+    }
+}
+
+void expectYaeltexFeedbackContract(
+    const loop_rigger::control::ControllerProfile& profile,
+    const std::string& context)
+{
+    std::set<std::tuple<int, int, int>> feedbackAddresses;
+    for (const auto& widget : profile.widgets) {
+        if (!widget.feedback.has_value()) {
+            continue;
+        }
+        const auto& feedbackMidi = widget.feedback->midi;
+        const auto address = std::make_tuple(static_cast<int>(feedbackMidi.type), feedbackMidi.channel, feedbackMidi.number);
+        expect(feedbackAddresses.insert(address).second, context + " feedback addresses must be unique: " + widget.id);
+        const auto hasMatchingInput = std::any_of(profile.bindings.begin(), profile.bindings.end(), [&](const auto& binding) {
+            return binding.widgetId == widget.id
+                && binding.midi.has_value()
+                && binding.midi->type == feedbackMidi.type
+                && binding.midi->channel == feedbackMidi.channel
+                && binding.midi->number == feedbackMidi.number;
+        });
+        expect(hasMatchingInput, context + " feedback must match the physical input binding: " + widget.id);
     }
 }
 
@@ -108,9 +132,10 @@ void testYaeltexLooperCommands()
 
     auto state = engine.state();
     expect(state.selectedLooper == 1, "selected looper should be zero-based looper 2");
-    expect(state.selectedSampleLengthBeats == 8, "selected sample length should be 8 beats");
+    expect(state.selectedSampleLengthBars == 8, "selected sample length should be 8 bars");
+    expect(state.transport.playing, "recording should start transport playback");
     expect(state.loopers[1].tracks[0].state == TrackState::Recording, "L2 T1 should start recording");
-    expect(state.loopers[1].tracks[0].sampleLengthBeats == 8, "L2 T1 should use selected length");
+    expect(state.loopers[1].tracks[0].sampleLengthBars == 8, "L2 T1 should use selected length");
 
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
     state = engine.state();
@@ -128,6 +153,61 @@ void testYaeltexLooperCommands()
     expect(state.loopers[1].tracks[1].state == TrackState::Empty, "reset looper clears L2 T2");
 }
 
+void testChangingLooperClosesRecording()
+{
+    LiveLoopingEngine engine;
+
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 0));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 2));
+    auto state = engine.state();
+    expect(state.loopers[0].tracks[2].state == TrackState::Recording, "L1 T3 should start recording");
+
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    state = engine.state();
+    expect(state.selectedLooper == 1, "selected looper should switch to L2");
+    expect(state.loopers[0].tracks[2].state == TrackState::Playing, "switching looper should close previous recording into playback");
+    expect(state.loopers[1].tracks[2].state == TrackState::Empty, "new selected looper should not inherit previous recording");
+}
+
+void testTrackRecordingUsesSelectedLengthUntilStopped()
+{
+    LiveLoopingEngine engine;
+
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 2));
+    engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 4));
+    engine.handle(yaeltexCommand(CommandType::StartResampleSelectedLooper));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 1));
+
+    auto state = engine.state();
+    expect(state.loopers[2].tracks[1].state == TrackState::Resampling, "L3 T2 should remain in resampling until explicitly stopped");
+    expect(state.loopers[2].tracks[1].sampleLengthBars == 4, "L3 T2 should capture selected length in bars");
+
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 1));
+    state = engine.state();
+    expect(state.loopers[2].tracks[1].state == TrackState::Playing, "second record press should close L3 T2 into playback");
+    expect(state.resampleMode == ResampleMode::Off, "stopping recording should stop resample mode");
+}
+
+void testSampleLengthSelectionDoesNotResizeRecordedTracks()
+{
+    LiveLoopingEngine engine;
+
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 0));
+    engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 4));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    engine.completeTrackRecording(0, 0);
+
+    engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 2));
+    auto state = engine.state();
+    expect(state.selectedSampleLengthBars == 2, "selected sample length should store the last chosen bar count");
+    expect(state.loopers[0].tracks[0].sampleLengthBars == 4, "changing selected length should not resize an already recorded track");
+
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    state = engine.state();
+    expect(state.loopers[1].tracks[0].sampleLengthBars == 2, "next recording should capture the current selected bar count");
+}
+
 void testYaeltexPerformanceCommands()
 {
     LiveLoopingEngine engine;
@@ -140,6 +220,7 @@ void testYaeltexPerformanceCommands()
     engine.handle(yaeltexCommand(CommandType::SelectCenterFxBank, 2));
     engine.handle(yaeltexCommand(CommandType::SetCenterFxParameter, 0, 0.75F));
     engine.handle(yaeltexCommand(CommandType::SetCenterFxJoystick, 1, 0.25F));
+    engine.handle(yaeltexCommand(CommandType::SetTempo, 0, 0.5F));
     engine.handle(yaeltexCommand(CommandType::SetMasterParameter, 4, 0.5F));
     engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 6));
     engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 3, 0.35F));
@@ -158,6 +239,7 @@ void testYaeltexPerformanceCommands()
     const auto& state = engine.state();
     expect(state.transport.playing, "transport should be playing");
     expect(state.transport.restartGeneration == 1, "restart all should increment restart generation");
+    expect(state.transport.bpm == 130.0F, "normalized tempo command should map 0.5 to 130 BPM");
     expect(state.routing.source == loop_rigger::core::RoutingSource::Mic, "routing source should select mic");
     expect(state.routing.target == loop_rigger::core::RoutingTarget::Sampler, "routing target should select sampler");
     expect(state.centerFx.selectedSlot == 4, "center FX should select zero-based slot 5");
@@ -193,6 +275,10 @@ void testKaossPadMapping()
 
     const auto ignoredRelease = micMapper.mapMidi({MidiMessageType::ControlChange, 0, 51, 0});
     expect(!ignoredRelease.has_value(), "zero-valued button release should not emit a command");
+    expect(micMapper.hasMidiBinding({MidiMessageType::ControlChange, 0, 51, 0}),
+           "a suppressed button release should still be recognized as a bound MIDI address");
+    expect(!micMapper.hasMidiBinding({MidiMessageType::ControlChange, 15, 127, 0}),
+           "an unknown MIDI address should not be reported as bound");
 
     const auto mappedVolume = micMapper.mapMidi({MidiMessageType::ControlChange, 0, 93, 64});
     expect(mappedVolume.has_value(), "mic volume CC should map to a command");
@@ -253,12 +339,21 @@ void testYaeltexMapping()
     const auto mappedLength = mapper.mapMidi({MidiMessageType::ControlChange, 0, 75, 127});
     expect(mappedLength.has_value(), "Yaeltex sample length CC should map to a command");
     expect(mappedLength->type == CommandType::SelectSampleLength, "Yaeltex length CC should select sample length");
-    expect(mappedLength->index == 8, "CC 75 should map to 8 beats");
+    expect(mappedLength->index == 8, "CC 75 should map to 8 bars");
 
     const auto mappedRecord = mapper.mapMidi({MidiMessageType::ControlChange, 1, 8, 127});
+    for (int value : {0, 127, 0, 127}) {
+        const auto press = mapper.mapMidi({MidiMessageType::ControlChange, 1, 8, value});
+        expect(press && press->type == CommandType::ToggleTrackRecording && press->index == 0, "T1 alternating presses must each toggle recording");
+    }
     expect(mappedRecord.has_value(), "Yaeltex record CC should map to a command");
     expect(mappedRecord->type == CommandType::ToggleTrackRecording, "Yaeltex record CC should toggle recording");
     expect(mappedRecord->index == 0, "CC 8 on channel 1 should map to track 1");
+
+    const auto mappedTempo = mapper.mapMidi({MidiMessageType::ControlChange, 0, 8, 64});
+    expect(mappedTempo.has_value(), "Yaeltex tempo CC should map to a command");
+    expect(mappedTempo->type == CommandType::SetTempo, "Yaeltex master tempo should set transport tempo");
+    expect(mappedTempo->value > 0.5F && mappedTempo->value < 0.51F, "Yaeltex tempo CC value should normalize");
 
     const auto mappedTrackPan = mapper.mapMidi({MidiMessageType::ControlChange, 2, 18, 64});
     expect(mappedTrackPan.has_value(), "Yaeltex track pan CC should map to a command");
@@ -357,6 +452,55 @@ void testYaeltexMapping()
     const auto mappedBottomClear = mapper.mapWidget({"bottom_extra_clear_l", WidgetEventType::Press, 1.0F});
     expect(mappedBottomClear.has_value(), "Yaeltex bottom Extra/Clear L widget should map to a command");
     expect(mappedBottomClear->type == CommandType::ResetLooper, "bottom Extra/Clear L should reset selected looper");
+
+    const auto widgetById = [&mapper](const std::string& id) -> const loop_rigger::control::ControllerWidget* {
+        for (const auto& widget : mapper.profile().widgets) {
+            if (widget.id == id) {
+                return &widget;
+            }
+        }
+        return nullptr;
+    };
+    const auto* looperWidget = widgetById("looper_2");
+    expect(looperWidget != nullptr && looperWidget->feedback.has_value(), "Yaeltex looper widget should expose LED feedback metadata");
+    if (looperWidget != nullptr && looperWidget->feedback.has_value()) {
+        expect(looperWidget->feedback->midi.channel == 0, "Yaeltex looper LED should use reference MIDI channel");
+        expect(looperWidget->feedback->midi.number == 61, "Yaeltex looper 2 LED should use reference CC 61");
+        expect(looperWidget->feedback->role == loop_rigger::control::FeedbackRole::Looper, "Yaeltex looper LED should use looper state role");
+        expect(looperWidget->feedback->palette.playing == 66, "Yaeltex looper playing LED should match reference value");
+        expect(looperWidget->feedback->palette.selected == 120, "Yaeltex looper selected LED should match reference value");
+    }
+
+    const auto* recordWidget = widgetById("record_t1");
+    expect(recordWidget != nullptr && recordWidget->feedback.has_value(), "Yaeltex record widget should expose LED feedback metadata");
+    if (recordWidget != nullptr && recordWidget->feedback.has_value()) {
+        expect(recordWidget->feedback->midi.channel == 1, "Yaeltex record LED should use reference MIDI channel");
+        expect(recordWidget->feedback->midi.number == 8, "Yaeltex record T1 LED should use reference CC 8");
+        expect(recordWidget->feedback->role == loop_rigger::control::FeedbackRole::TrackRecord, "Yaeltex record LED should use track record role");
+        expect(recordWidget->feedback->palette.red == 1, "Yaeltex record red LED should match reference value");
+        expect(recordWidget->feedback->palette.green == 37, "Yaeltex record playing LED should match reference green value");
+    }
+
+    const auto* muteWidget = widgetById("mute_6");
+    expect(muteWidget != nullptr && muteWidget->feedback.has_value(), "Yaeltex looper mute widget should expose LED feedback metadata");
+    if (muteWidget != nullptr && muteWidget->feedback.has_value()) {
+        expect(muteWidget->feedback->midi.channel == 0, "Yaeltex looper mute LED should use reference MIDI channel");
+        expect(muteWidget->feedback->midi.number == 53, "Yaeltex looper mute L2 LED should use reference CC 53");
+        expect(muteWidget->feedback->role == loop_rigger::control::FeedbackRole::Mute, "Yaeltex mute LED should use mute role");
+    }
+
+    const auto* centerFxSlotWidget = widgetById("center_fx_slot_6");
+    expect(centerFxSlotWidget != nullptr && centerFxSlotWidget->feedback.has_value(), "Yaeltex center FX slot widget should expose LED feedback metadata");
+    if (centerFxSlotWidget != nullptr && centerFxSlotWidget->feedback.has_value()) {
+        expect(centerFxSlotWidget->feedback->midi.channel == 0, "Yaeltex center FX slot LED should use reference MIDI channel");
+        expect(centerFxSlotWidget->feedback->midi.number == 96, "Yaeltex center FX slot 6 LED should use reference CC 96");
+        expect(centerFxSlotWidget->feedback->role == loop_rigger::control::FeedbackRole::Selection, "Yaeltex center FX slot LED should use selection role");
+    }
+
+    const auto* transportStopWidget = widgetById("transport_stop");
+    expect(transportStopWidget != nullptr && !transportStopWidget->feedback.has_value(), "virtual transport stop must not claim the reset-all hardware LED");
+
+    expectYaeltexFeedbackContract(mapper.profile(), "fallback Yaeltex profile");
 
     expect(normalizeMidiValue(-10) == 0.0F, "negative MIDI values should clamp to zero");
     expect(normalizeMidiValue(200) == 1.0F, "large MIDI values should clamp to one");
@@ -836,9 +980,11 @@ void testJsonProfileLoading()
     expect(mappedLength.has_value(), "JSON Yaeltex profile should map sample length CC");
     expect(mappedLength->controller == ControllerId::Yaeltex, "JSON Yaeltex command should carry Yaeltex controller id");
     expect(mappedLength->type == CommandType::SelectSampleLength, "JSON Yaeltex length should select sample length");
-    expect(mappedLength->index == 8, "JSON Yaeltex CC 75 should map to 8 beats");
+    expect(mappedLength->index == 8, "JSON Yaeltex CC 75 should map to 8 bars");
 
     const auto mappedRecord = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 1, 9, 127});
+    const auto zeroPress = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 1, 8, 0});
+    expect(zeroPress && zeroPress->type == CommandType::ToggleTrackRecording && zeroPress->index == 0, "JSON T1 must accept zero presses");
     expect(mappedRecord.has_value(), "JSON Yaeltex profile should map track record CC");
     expect(mappedRecord->type == CommandType::ToggleTrackRecording, "JSON Yaeltex record CC should toggle recording");
     expect(mappedRecord->index == 1, "JSON Yaeltex CC 9 on channel 1 should map to track 2");
@@ -854,6 +1000,11 @@ void testJsonProfileLoading()
     expect(mappedPan->type == CommandType::SetTrackPan, "JSON Vol/Pan T3 channel 2 should set track pan");
     expect(mappedPan->index == 2, "JSON Vol/Pan T3 channel 2 should target zero-based track 3");
 
+    const auto mappedTempo = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 8, 64});
+    expect(mappedTempo.has_value(), "JSON Yaeltex profile should map master tempo CC");
+    expect(mappedTempo->type == CommandType::SetTempo, "JSON Yaeltex master tempo should set transport tempo");
+    expect(mappedTempo->value > 0.5F && mappedTempo->value < 0.51F, "JSON Yaeltex tempo CC value should normalize");
+
     const auto mappedFxBank = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 95, 127});
     expect(mappedFxBank.has_value(), "JSON Yaeltex profile should map center FX bank");
     expect(mappedFxBank->type == CommandType::SelectCenterFxBank, "JSON B3 should select center FX bank");
@@ -861,6 +1012,22 @@ void testJsonProfileLoading()
 
     const auto mappedMaster = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 9, 84});
     expect(mappedMaster.has_value(), "JSON Yaeltex profile should map master output volume");
+    const auto* jsonRecordWidget = findProfileWidget(yaeltexMapper.profile(), "record_t2");
+    expect(jsonRecordWidget != nullptr && jsonRecordWidget->feedback.has_value(), "JSON Yaeltex profile should be enriched with record LED feedback");
+    if (jsonRecordWidget != nullptr && jsonRecordWidget->feedback.has_value()) {
+        expect(jsonRecordWidget->feedback->midi.channel == 1, "JSON Yaeltex record LED should use reference MIDI channel");
+        expect(jsonRecordWidget->feedback->midi.number == 9, "JSON Yaeltex record T2 LED should use reference CC 9");
+        expect(jsonRecordWidget->feedback->role == loop_rigger::control::FeedbackRole::TrackRecord, "JSON Yaeltex record LED should use track record role");
+    }
+
+    const auto* jsonRoutingWidget = findProfileWidget(yaeltexMapper.profile(), "routing_recording_bus");
+    expect(jsonRoutingWidget != nullptr && jsonRoutingWidget->feedback.has_value(), "JSON Yaeltex profile should be enriched with routing LED feedback");
+    if (jsonRoutingWidget != nullptr && jsonRoutingWidget->feedback.has_value()) {
+        expect(jsonRoutingWidget->feedback->midi.channel == 0, "JSON Yaeltex recording bus LED should use reference MIDI channel");
+        expect(jsonRoutingWidget->feedback->midi.number == 67, "JSON Yaeltex recording bus LED should use reference CC 67");
+        expect(jsonRoutingWidget->feedback->role == loop_rigger::control::FeedbackRole::Selection, "JSON Yaeltex recording bus LED should use selection role");
+    }
+    expectYaeltexFeedbackContract(yaeltexMapper.profile(), "JSON Yaeltex profile");
     expect(mappedMaster->type == CommandType::SetMasterParameter, "JSON master output should set master parameter");
     expect(mappedMaster->index == 4, "JSON output volume should map to master parameter 5");
     expect(mappedMaster->value > 0.66F && mappedMaster->value < 0.67F, "JSON master CC value should normalize");
@@ -1049,6 +1216,9 @@ int main()
 {
     testInputControllerCommands();
     testYaeltexLooperCommands();
+    testChangingLooperClosesRecording();
+    testTrackRecordingUsesSelectedLengthUntilStopped();
+    testSampleLengthSelectionDoesNotResizeRecordedTracks();
     testYaeltexPerformanceCommands();
     testKaossPadMapping();
     testYaeltexMapping();

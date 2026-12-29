@@ -147,6 +147,9 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "select_clock_division") {
         return core::CommandType::SelectClockDivision;
     }
+    if (value == "set_tempo") {
+        return core::CommandType::SetTempo;
+    }
     if (value == "select_looper") {
         return core::CommandType::SelectLooper;
     }
@@ -378,6 +381,7 @@ control::ControllerProfile loadControllerProfileFromJson(const std::string& json
         profile.bindings.push_back(parseBinding(binding, profile.controller));
     }
 
+    control::enrichYaeltexLiveLoopingFeedback(profile);
     return profile;
 }
 

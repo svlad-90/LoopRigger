@@ -33,6 +33,38 @@ struct MidiEvent {
     int value = 0;
 };
 
+struct MidiBinding {
+    MidiMessageType type = MidiMessageType::ControlChange;
+    int channel = 0;
+    int number = 0;
+};
+
+enum class FeedbackRole {
+    None,
+    Momentary,
+    Selection,
+    Looper,
+    TrackRecord,
+    Mute,
+    Invert
+};
+
+struct LedPalette {
+    int off = 24;
+    int dim = 25;
+    int playing = 66;
+    int selected = 120;
+    int armed = 80;
+    int red = 1;
+    int green = 37;
+};
+
+struct WidgetFeedback {
+    MidiBinding midi;
+    FeedbackRole role = FeedbackRole::Momentary;
+    LedPalette palette;
+};
+
 struct ControllerWidget {
     std::string id;
     std::string label;
@@ -42,18 +74,13 @@ struct ControllerWidget {
     int column = 0;
     int width = 1;
     int height = 1;
+    std::optional<WidgetFeedback> feedback;
 };
 
 struct WidgetEvent {
     std::string widgetId;
     WidgetEventType type = WidgetEventType::Press;
     float value = 1.0F;
-};
-
-struct MidiBinding {
-    MidiMessageType type = MidiMessageType::ControlChange;
-    int channel = 0;
-    int number = 0;
 };
 
 struct ControlBinding {
@@ -78,6 +105,7 @@ public:
     explicit MidiMapper(ControllerProfile profile);
 
     const ControllerProfile& profile() const;
+    bool hasMidiBinding(const MidiEvent& event) const noexcept;
     std::optional<core::ControllerCommand> mapMidi(const MidiEvent& event) const;
     std::optional<core::ControllerCommand> mapWidget(const WidgetEvent& event) const;
 
@@ -94,6 +122,7 @@ ControllerProfile makeKaossPadInputProfile(
 ControllerProfile makeMicKaossPadProfile();
 ControllerProfile makeSynthKaossPadProfile();
 ControllerProfile makeYaeltexLiveLoopingProfile();
+void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile);
 
 float normalizeMidiValue(int value);
 std::string toString(WidgetType type);

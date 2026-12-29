@@ -1507,6 +1507,7 @@
     },
     {
       "widgetId": "record_t1",
+      "triggerOnNonZero": false,
       "midi": {
         "type": "control_change",
         "channel": 1,
@@ -2179,7 +2180,7 @@
       "widgetId": "master_tempo",
       "widgetEventType": "change",
       "command": {
-        "type": "set_master_parameter",
+        "type": "set_tempo",
         "index": 0
       },
       "useEventValue": true,

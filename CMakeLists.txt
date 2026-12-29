@@ -47,6 +47,23 @@ target_link_libraries(livelooping_control
 
 target_compile_features(livelooping_control PUBLIC cxx_std_17)
 
+add_library(livelooping_midi_io
+    components/midi_io/src/MidiFeedbackDiff.cpp
+    components/midi_io/src/MidiMessageCodec.cpp
+)
+
+target_include_directories(livelooping_midi_io
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/components/midi_io/api
+)
+
+target_link_libraries(livelooping_midi_io
+    PUBLIC
+        livelooping_control
+)
+
+target_compile_features(livelooping_midi_io PUBLIC cxx_std_17)
+
 add_library(livelooping_scripting
     components/scripting/src/ScriptDevice.cpp
 )
@@ -128,7 +145,12 @@ add_library(livelooping_audio
     components/audio/src/HostGraphProcessor.cpp
     components/audio/src/HostGraphRuntime.cpp
     components/audio/src/HostGraphSpec.cpp
+    components/audio/src/LoopTapeEngine.cpp
     components/audio/src/OfflineProcessing.cpp
+    components/audio/src/RealtimeStateQueue.cpp
+    components/audio/src/RealtimeTelemetry.cpp
+    components/audio/src/RealtimeTelemetryQueue.cpp
+    components/audio/src/RollingInputBuffer.cpp
 )
 
 target_include_directories(livelooping_audio
@@ -327,6 +349,13 @@ target_link_libraries(livelooping_audio_render_cli PRIVATE livelooping_audio)
 include(CTest)
 
 if(BUILD_TESTING)
+    add_test(
+        NAME livelooping_component_architecture
+        COMMAND ${CMAKE_COMMAND}
+            -DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckComponentArchitecture.cmake
+    )
+
     add_executable(livelooping_core_smoke_tests
         components/profile_io/tests/component_tests/core_smoke_tests.cpp
     )
@@ -383,6 +412,14 @@ if(BUILD_TESTING)
 
     add_test(NAME livelooping_virtual_devices_unit_tests COMMAND livelooping_virtual_devices_unit_tests)
 
+    add_executable(livelooping_midi_io_unit_tests
+        components/midi_io/tests/unit_tests/midi_message_codec_tests.cpp
+    )
+
+    target_link_libraries(livelooping_midi_io_unit_tests PRIVATE livelooping_midi_io)
+
+    add_test(NAME livelooping_midi_io_unit_tests COMMAND livelooping_midi_io_unit_tests)
+
     add_executable(livelooping_plugin_host_unit_tests
         components/plugin_host/tests/unit_tests/plugin_catalog_tests.cpp
     )
@@ -398,6 +435,30 @@ if(BUILD_TESTING)
     target_link_libraries(livelooping_audio_unit_tests PRIVATE livelooping_audio)
 
     add_test(NAME livelooping_audio_unit_tests COMMAND livelooping_audio_unit_tests)
+
+    add_executable(livelooping_loop_tape_engine_unit_tests
+        components/audio/tests/unit_tests/loop_tape_engine_tests.cpp
+    )
+
+    target_link_libraries(livelooping_loop_tape_engine_unit_tests PRIVATE livelooping_audio)
+
+    add_test(NAME livelooping_loop_tape_engine_unit_tests COMMAND livelooping_loop_tape_engine_unit_tests)
+
+    add_executable(livelooping_rolling_input_buffer_unit_tests
+        components/audio/tests/unit_tests/rolling_input_buffer_tests.cpp
+    )
+
+    target_link_libraries(livelooping_rolling_input_buffer_unit_tests PRIVATE livelooping_audio)
+
+    add_test(NAME livelooping_rolling_input_buffer_unit_tests COMMAND livelooping_rolling_input_buffer_unit_tests)
+
+    add_executable(livelooping_realtime_state_queue_unit_tests
+        components/audio/tests/unit_tests/realtime_state_queue_tests.cpp
+    )
+
+    target_link_libraries(livelooping_realtime_state_queue_unit_tests PRIVATE livelooping_audio)
+
+    add_test(NAME livelooping_realtime_state_queue_unit_tests COMMAND livelooping_realtime_state_queue_unit_tests)
 
     add_test(
         NAME livelooping_audio_render_cli_smoke
@@ -433,6 +494,22 @@ if(LIVELOOPING_BUILD_JUCE_APP)
         BUNDLE_ID "com.dreammachines.livelooping"
     )
 
+    target_sources(livelooping_midi_io
+        PRIVATE
+            components/midi_io/src/JuceMidiDeviceBridge.cpp
+    )
+
+    target_link_libraries(livelooping_midi_io
+        PRIVATE
+            juce::juce_audio_devices
+    )
+
+    target_compile_definitions(livelooping_midi_io
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+    )
+
     target_sources(livelooping_product
         PRIVATE
             apps/juce/Main.cpp
@@ -443,6 +520,7 @@ if(LIVELOOPING_BUILD_JUCE_APP)
             livelooping_audio
             livelooping_core
             livelooping_control
+            livelooping_midi_io
             juce::juce_audio_utils
             juce::juce_gui_extra
     )
@@ -462,4 +540,7 @@ if(LIVELOOPING_BUILD_JUCE_APP)
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
     )
+    if(WIN32)
+        target_compile_definitions(livelooping_product PRIVATE JUCE_ASIO=1)
+    endif()
 endif()

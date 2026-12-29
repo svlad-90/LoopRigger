@@ -2,6 +2,7 @@
 #include "loop_rigger/core/EngineState.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <utility>
 
 namespace loop_rigger::control {
@@ -83,6 +84,99 @@ ControlBinding midiBinding(
     return binding;
 }
 
+ControllerWidget* findWidget(ControllerProfile& profile, const std::string& widgetId)
+{
+    const auto iterator = std::find_if(profile.widgets.begin(), profile.widgets.end(), [&widgetId](const auto& widget) {
+        return widget.id == widgetId;
+    });
+    return iterator != profile.widgets.end() ? &*iterator : nullptr;
+}
+
+void setFeedback(
+    ControllerProfile& profile,
+    const std::string& widgetId,
+    int channel,
+    int number,
+    FeedbackRole role,
+    LedPalette palette = {})
+{
+    auto* widget = findWidget(profile, widgetId);
+    if (widget == nullptr) {
+        return;
+    }
+
+    const auto binding = std::find_if(profile.bindings.begin(), profile.bindings.end(), [&](const auto& candidate) {
+        return candidate.widgetId == widgetId
+            && candidate.midi.has_value()
+            && candidate.midi->type == MidiMessageType::ControlChange
+            && candidate.midi->channel == channel
+            && candidate.midi->number == number;
+    });
+    if (binding == profile.bindings.end()) {
+        return;
+    }
+
+    widget->feedback = WidgetFeedback{binding->midi.value(), role, palette};
+}
+
+void setFeedbackRange(
+    ControllerProfile& profile,
+    const std::string& prefix,
+    int count,
+    int channel,
+    int firstNumber,
+    FeedbackRole role,
+    LedPalette palette = {})
+{
+    for (int index = 0; index < count; ++index) {
+        setFeedback(profile, prefix + std::to_string(index + 1), channel, firstNumber + index, role, palette);
+    }
+}
+
+void setFeedbackList(
+    ControllerProfile& profile,
+    std::initializer_list<const char*> widgetIds,
+    int channel,
+    int firstNumber,
+    FeedbackRole role,
+    LedPalette palette = {})
+{
+    auto number = firstNumber;
+    for (const auto* widgetId : widgetIds) {
+        setFeedback(profile, widgetId, channel, number, role, palette);
+        ++number;
+    }
+}
+
+bool hasMidiBinding(const ControllerProfile& profile, const std::string& widgetId)
+{
+    return std::any_of(profile.bindings.begin(), profile.bindings.end(), [&widgetId](const auto& binding) {
+        return binding.widgetId == widgetId && binding.midi.has_value();
+    });
+}
+
+void addMidiBindingIfMissing(
+    ControllerProfile& profile,
+    const std::string& widgetId,
+    int channel,
+    int number,
+    CommandType commandType,
+    int index = 0,
+    bool useEventValue = false)
+{
+    if (!hasMidiBinding(profile, widgetId)) {
+        profile.bindings.push_back(midiBinding(
+            widgetId,
+            MidiMessageType::ControlChange,
+            channel,
+            number,
+            commandType,
+            index,
+            InputTarget::Mic,
+            useEventValue));
+    }
+}
+
 void assignController(ControllerProfile& profile)
 {
     for (auto& binding : profile.bindings) {
@@ -100,6 +194,16 @@ MidiMapper::MidiMapper(ControllerProfile profile)
 const ControllerProfile& MidiMapper::profile() const
 {
     return profile_;
+}
+
+bool MidiMapper::hasMidiBinding(const MidiEvent& event) const noexcept
+{
+    return std::any_of(profile_.bindings.begin(), profile_.bindings.end(), [&event](const auto& binding) {
+        return binding.midi.has_value()
+            && binding.midi->type == event.type
+            && binding.midi->channel == event.channel
+            && binding.midi->number == event.number;
+    });
 }
 
 std::optional<core::ControllerCommand> MidiMapper::mapMidi(const MidiEvent& event) const
@@ -332,6 +436,9 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             8 + track,
             CommandType::ToggleTrackRecording,
             track));
+        // Hardware T1 alternates 0 and 127 on successive presses.
+        if (track == 0)
+            profile.bindings.back().triggerOnNonZero = false;
 
         profile.widgets.push_back(button("clear_t" + std::to_string(track + 1), "Clear T" + std::to_string(track + 1), "track_clear", 0, track));
         profile.bindings.push_back(midiBinding(
@@ -632,12 +739,13 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     const int masterParameterMidiNumbers[] = {8, 12, 10, 14, 9, 13, 11, 15};
     for (int parameter = 0; parameter < 8; ++parameter) {
         profile.widgets.push_back(knob(masterParameterIds[parameter], masterParameterLabels[parameter], "master_parameter", parameter / 2, parameter % 2));
+        const auto commandType = parameter == 0 ? CommandType::SetTempo : CommandType::SetMasterParameter;
         profile.bindings.push_back(midiBinding(
             masterParameterIds[parameter],
             MidiMessageType::ControlChange,
             0,
             masterParameterMidiNumbers[parameter],
-            CommandType::SetMasterParameter,
+            commandType,
             parameter,
             InputTarget::Mic,
             true));
@@ -655,7 +763,88 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     }
 
     assignController(profile);
+    enrichYaeltexLiveLoopingFeedback(profile);
     return profile;
+}
+
+void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
+{
+    if (profile.controller != ControllerId::Yaeltex) {
+        return;
+    }
+
+    LedPalette selectedPalette;
+    selectedPalette.selected = 120;
+    selectedPalette.armed = 80;
+    LedPalette momentaryPalette;
+    momentaryPalette.selected = 100;
+    LedPalette redPalette;
+    redPalette.selected = 1;
+    redPalette.red = 1;
+    LedPalette greenPalette;
+    greenPalette.selected = 37;
+    greenPalette.green = 37;
+    LedPalette playingPalette;
+    playingPalette.selected = 120;
+    playingPalette.playing = 66;
+    playingPalette.red = 1;
+
+    setFeedbackRange(profile, "looper_", 4, 0, 60, FeedbackRole::Looper, playingPalette);
+    setFeedbackRange(profile, "sample_length_", 0, 0, 72, FeedbackRole::Selection, selectedPalette);
+    const int sampleLengths[] = {1, 2, 4, 8, 16, 32, 64, 128};
+    for (int index = 0; index < 8; ++index) {
+        setFeedback(profile, "sample_length_" + std::to_string(sampleLengths[index]), 0, 72 + index, FeedbackRole::Selection, selectedPalette);
+    }
+    setFeedbackRange(profile, "top_grid_", 8, 0, 36, FeedbackRole::Selection, selectedPalette);
+
+    setFeedbackRange(profile, "record_t", 4, 1, 8, FeedbackRole::TrackRecord, redPalette);
+    setFeedbackRange(profile, "clear_t", 4, 1, 12, FeedbackRole::Momentary, redPalette);
+    setFeedbackRange(profile, "select_t", 4, 1, 16, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "bottom_record", 1, 8, FeedbackRole::TrackRecord, redPalette);
+    setFeedback(profile, "bottom_extra_clear_l", 1, 39, FeedbackRole::Momentary, redPalette);
+    addMidiBindingIfMissing(profile, "bottom_extra_clear_l", 1, 39, CommandType::ResetLooper);
+
+    for (int index = 0; index < 4; ++index) {
+        setFeedback(profile, "mute_" + std::to_string(index + 1), 0, 44 + index, FeedbackRole::Mute, redPalette);
+        setFeedback(profile, "mute_" + std::to_string(index + 5), 0, 52 + index, FeedbackRole::Mute, redPalette);
+        setFeedback(profile, "mute_" + std::to_string(index + 9), 0, 48 + index, FeedbackRole::Invert, greenPalette);
+        setFeedback(profile, "mute_" + std::to_string(index + 13), 0, 56 + index, FeedbackRole::Invert, greenPalette);
+    }
+
+    setFeedback(profile, "reset_all", 0, 33, FeedbackRole::Momentary, redPalette);
+    setFeedback(profile, "transport_start", 0, 32, FeedbackRole::Momentary, redPalette);
+    setFeedback(profile, "transport_stop", 0, 33, FeedbackRole::Momentary, redPalette);
+    setFeedback(profile, "restart_all_loopers", 2, 8, FeedbackRole::Momentary, momentaryPalette);
+
+    setFeedbackList(profile, {"routing_mic", "routing_synth", "routing_looper_all"}, 0, 64, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "routing_looper", 0, 68, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "routing_looper_2", 0, 69, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "routing_looper_3", 0, 70, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "routing_looper_4", 0, 71, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "routing_recording_bus", 0, 67, FeedbackRole::Selection, selectedPalette);
+
+    for (int slot = 0; slot < 5; ++slot) {
+        setFeedback(profile, "center_fx_slot_" + std::to_string(slot + 1), 0, 88 + slot, FeedbackRole::Selection, selectedPalette);
+    }
+    for (int slot = 5; slot < 10; ++slot) {
+        setFeedback(profile, "center_fx_slot_" + std::to_string(slot + 1), 0, 96 + (slot - 5), FeedbackRole::Selection, selectedPalette);
+    }
+    setFeedbackRange(profile, "center_fx_bank_", 3, 0, 93, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "center_fx_bank_4", 0, 101, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "center_fx_bank_5", 0, 102, FeedbackRole::Selection, selectedPalette);
+
+    setFeedbackList(
+        profile,
+        {"remixer_freeze", "remixer_drop", "remixer_extra_1", "remixer_record", "remixer_reset_current", "remixer_reset_all", "remixer_extra_2", "remixer_stop"},
+        1,
+        40,
+        FeedbackRole::Momentary,
+        momentaryPalette);
+    setFeedbackRange(profile, "remixer_mode_", kRemixerModes, 0, 104, FeedbackRole::Selection, selectedPalette);
+    setFeedbackRange(profile, "animation_", 8, 1, 20, FeedbackRole::Momentary, momentaryPalette);
+    setFeedbackList(profile, {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"}, 0, 0, FeedbackRole::Selection, selectedPalette);
+    setFeedbackRange(profile, "sampler_slot_", 8, 1, 40, FeedbackRole::Momentary, momentaryPalette);
+    assignController(profile);
 }
 
 float normalizeMidiValue(int value)

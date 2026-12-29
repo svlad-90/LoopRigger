@@ -13,6 +13,7 @@ public:
 
     const EngineState& state() const;
     void handle(const ControllerCommand& command);
+    void completeTrackRecording(int looperIndex, int trackIndex);
     std::string renderTextSnapshot() const;
 
 private:

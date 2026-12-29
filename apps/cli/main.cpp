@@ -198,6 +198,9 @@ int main()
                 } else if (action == "length") {
                     input >> command.index;
                     command.type = CommandType::SelectSampleLength;
+                } else if (action == "tempo") {
+                    input >> command.value;
+                    command.type = CommandType::SetTempo;
                 } else if (action == "rec") {
                     int track = 0;
                     input >> track;
