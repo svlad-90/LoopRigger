@@ -104,6 +104,7 @@ struct CenterFxState {
 };
 
 struct SamplerSlotState {
+    unsigned triggerCount = 0;
     bool loaded = false;
     bool playing = false;
 };

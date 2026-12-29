@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include "loop_rigger/audio/DrumPads.h"
 #include <iostream>
 #include <string>
 #include <vector>
@@ -592,6 +593,15 @@ void testHostGraphRuntimeRejectsInvalidLatencyOverrides()
 
 int main()
 {
+    loop_rigger::audio::DrumPads pads;
+    pads.prepare(48000);
+    for (int pad = 0; pad < 8; ++pad) {
+        pads.trigger(pad);
+        float peak = 0;
+        for (int i = 0; i < 28800; ++i)
+            peak = std::max(peak, std::abs(pads.next()));
+        expect(peak > 0.01F && pads.next() == 0, "Each pad should sound once then stop");
+    }
     testMagnitudes();
     testOfflineSmokeProcessesBlocks();
     testOfflineSmokeReportsProcessorFailure();

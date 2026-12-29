@@ -26,6 +26,7 @@
 #include <windows.h>
 #endif
 
+#include "loop_rigger/audio/DrumPads.h"
 #include <algorithm>
 #include <deque>
 #include <array>
@@ -3129,6 +3130,7 @@ public:
         sampleCounter_.store(0);
         lastAudioBlockSamples_ = 0;
         loopTapeEngine_.reset();
+        pads_.prepare(sampleRate);
         audioStateQueue_.reset();
         telemetryQueue_.reset();
         droppedAudioStates_.store(0);
@@ -3169,7 +3171,7 @@ public:
             audioRuntimeResampleActive_ = desiredResample;
         }
 
-        fillGraphSources(bufferToFill.numSamples, engineState, desiredResample);
+        fillGraphSources(bufferToFill.numSamples, engineState);
         const auto result = desiredResample
             ? loop_rigger::audio::processHostGraphRuntime(runtime_, buffers_, compensation_)
             : loop_rigger::audio::processHostGraphRuntime(runtime_, buffers_);
@@ -4205,7 +4207,7 @@ private:
         }
     }
 
-    void fillGraphSources(int samples, const loop_rigger::audio::RealtimeAudioState& state, bool desiredResample)
+    void fillGraphSources(int samples, const loop_rigger::audio::RealtimeAudioState& state)
     {
         std::array<std::array<loop_rigger::audio::AudioBlock*, loop_rigger::core::kTracksPerLooper>, loop_rigger::core::kLoopers> trackBuffers{};
         for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
@@ -4222,13 +4224,12 @@ private:
         const auto start = sampleCounter_.load();
         const auto bpm = std::max(1.0F, state.bpm);
         const auto transportGain = state.transportPlaying ? 1.0F : 0.0F;
-        bool samplerPlaying = desiredResample;
-        for (const auto& slot : state.samplerSlots) {
-            samplerPlaying = samplerPlaying || slot.playing || slot.loaded;
-        }
 
         for (int sample = 0; sample < samples; ++sample) {
             const auto absoluteSample = start + sample;
+            const auto pad = pads_.next();
+            if (sampler != nullptr)
+                addToBlock(*sampler, sample, pad, pad);
             const auto time = static_cast<double>(absoluteSample) / rate;
             const auto beat = time * bpm / 60.0;
             const auto sidechain = sidechainValue_.load() ? duck(beat) : 1.0F;
@@ -4254,14 +4255,17 @@ private:
                         continue;
                     }
 
-                    const auto input = inputCapture_.currentBlockFrame(sample);
+                    auto input = inputCapture_.currentBlockFrame(sample);
+                    const auto recordedPad = audioRuntimeResampleActive_ ? pad : 0.0F;
+                    input.left = input.left * state.micVolume + recordedPad;
+                    input.right = input.right * state.micVolume + recordedPad;
                     const auto tapeFrame = loopTapeEngine_.processTrackSample(
                         trackState,
                         looper,
                         track,
                         absoluteSample,
                         input,
-                        state.micVolume);
+                        1.0F);
                     auto left = tapeFrame.left;
                     auto right = tapeFrame.right;
                     if (looperState.inverted || trackState.inverted) {
@@ -4276,16 +4280,6 @@ private:
                     right *= trackGains_[looper][track];
                     const auto pan = juce::jlimit(0.0F, 1.0F, trackState.pan);
                     addToBlock(*block, sample, left * (1.0F - pan * 0.55F), right * (0.45F + pan * 0.55F));
-                }
-            }
-            samplerGain_ = smoothGain(samplerGain_, samplerPlaying ? 1.0F : 0.0F, rate);
-            if (samplerGain_ > 0.0001F && sampler != nullptr) {
-                const auto local = std::fmod(beat + 64.0, 1.0);
-                if (local < 0.12) {
-                    const auto localSeconds = local * 60.0 / bpm;
-                    const auto decay = std::exp(-local * 34.0);
-                    const auto value = sine(2.0 * kPi * 58.0 * localSeconds) * static_cast<float>(0.34 * decay) * samplerGain_;
-                    addToBlock(*sampler, sample, value, value);
                 }
             }
         }
@@ -4405,6 +4399,7 @@ private:
         }
         for (int slot = 0; slot < loop_rigger::core::kSamplerSlots; ++slot) {
             result.samplerSlots[slot].loaded = state.sampler.slots[slot].loaded;
+            result.samplerSlots[slot].triggerCount = state.sampler.slots[slot].triggerCount;
             result.samplerSlots[slot].playing = state.sampler.slots[slot].playing;
         }
         return result;
@@ -4432,6 +4427,9 @@ private:
                 preRollSamples,
                 next.micVolume
             });
+            for (std::size_t i = 0; i < next.samplerSlots.size(); ++i)
+                if (next.samplerSlots[i].playing && next.samplerSlots[i].triggerCount != realtimeAudioState_.samplerSlots[i].triggerCount)
+                    pads_.trigger(i);
             realtimeAudioState_ = next;
         }
     }
@@ -4519,7 +4517,7 @@ private:
     int lastRestartGeneration_ = 0;
     int lastAudioBlockSamples_ = 0;
     int telemetryPublishAccumulator_ = 0;
-    float samplerGain_ = 0.0F;
+    loop_rigger::audio::DrumPads pads_;
     float monitorGain_ = 0.0F;
     juce::String lastStatus_;
     juce::String lastSnapshot_;

@@ -23,6 +23,7 @@ struct LooperAudioState {
 };
 
 struct SamplerSlotAudioState {
+    unsigned triggerCount = 0;
     bool loaded = false;
     bool playing = false;
 };
