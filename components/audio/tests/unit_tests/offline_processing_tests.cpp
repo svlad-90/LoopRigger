@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include "loop_rigger/audio/DrumPads.h"
+#include "loop_rigger/audio/RealtimeAudioState.h"
 #include <iostream>
 #include <string>
 #include <vector>
@@ -402,13 +403,27 @@ void testHostGraphRuntimeIndexesPluginChainsAndOrdersSlots()
 
 void testHostGraphProcessorMixesDefaultRuntimeRoutes()
 {
+    using namespace loop_rigger::audio;
+    const LooperAudioState looper;
+    const auto& track = looper.tracks[0];
+    const auto gain = loopPlaybackGain(looper.volume, track.volume);
+    const auto frame = balanceTrack({gain, gain}, track.pan);
+    expect(nearlyEqual(frame.left, 1.0F) && nearlyEqual(frame.right, 1.0F), "Default playback should preserve both channels");
+    expect(nearlyEqual(loopPlaybackGain(0, track.volume), 0.0F), "Zero fader should still silence playback");
+    const auto live = buildHostGraphRuntime(makeDefaultLiveLoopingGraphSpec());
+    auto liveBuffers = makeHostGraphBuffers(live, {2, 4});
+    auto* pads = findNodeBuffer(liveBuffers, live, "one_shot_sampler");
+    expect(pads != nullptr, "Live pad path must exist");
+    if (pads)
+        *pads = stereoBlock(1.0F, 4);
+    const auto livePeak = processHostGraphRuntime(live, liveBuffers).masterPeak;
     const auto runtime = loop_rigger::audio::buildHostGraphRuntime(loop_rigger::audio::makeDefaultLiveLoopingGraphSpec());
     auto buffers = loop_rigger::audio::makeHostGraphBuffers(runtime, {2, 4});
     auto* looper4Track1 = loop_rigger::audio::findNodeBuffer(buffers, runtime, "looper_4_track_1");
 
     expect(looper4Track1 != nullptr, "graph buffers should expose looper 4 track 1 buffer");
     if (looper4Track1 != nullptr) {
-        *looper4Track1 = stereoBlock(1.0F, 4);
+        *looper4Track1 = stereoBlock(frame.left, 4);
     }
 
     const auto result = loop_rigger::audio::processHostGraphRuntime(runtime, buffers);
@@ -417,6 +432,7 @@ void testHostGraphProcessorMixesDefaultRuntimeRoutes()
     expect(master != nullptr, "graph buffers should expose master buffer");
     expect(result.activeRoutesMixed > 0, "graph processor should mix default-active routes");
     expect(result.feedbackBoundaryRoutes == 0, "graph processor should not see inactive feedback boundaries");
+    expect(nearlyEqual(result.masterPeak, livePeak), "Recorded and live pads must reach master at equal level");
     expect(nearlyEqual(result.masterPeak, 0.64F), "default looper 4 route should reach master through group FX gains");
     expect(master != nullptr && nearlyEqual(loop_rigger::audio::peakMagnitude(*master), 0.64F), "master buffer should contain mixed graph output");
 }

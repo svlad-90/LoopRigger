@@ -266,7 +266,8 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     }
     case CommandType::TriggerSamplerSlot: {
         const auto slot = clampIndex(command.index, kSamplerSlots);
-        state_.sampler.slots[slot].loaded = true;
+        if (!state_.sampler.slots[slot].loaded)
+            break;
         ++state_.sampler.slots[slot].triggerCount;
         state_.sampler.slots[slot].playing = true;
         appendEvent("sampler slot triggered: " + std::to_string(slot + 1));
@@ -274,7 +275,8 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     }
     case CommandType::ClearSamplerSlot: {
         const auto slot = clampIndex(command.index, kSamplerSlots);
-        state_.sampler.slots[slot] = SamplerSlotState{};
+        state_.sampler.slots[slot].loaded = false;
+        state_.sampler.slots[slot].playing = false;
         appendEvent("sampler slot cleared: " + std::to_string(slot + 1));
         break;
     }

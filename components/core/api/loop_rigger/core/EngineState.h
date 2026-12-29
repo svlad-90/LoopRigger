@@ -18,6 +18,12 @@ constexpr int kCenterFxJoysticks = 2;
 constexpr int kSamplerSlots = 8;
 constexpr int kMasterParameters = 8;
 constexpr int kClockDivisions = 8;
+constexpr double kBeatsPerBar = 4.0;
+constexpr float kNominalLoopVolume = 0.8F;
+constexpr double recordingBarsForGrid(int index) noexcept
+{
+    return index >= 0 && index < 6 ? 0.5 / (1 << index) / kBeatsPerBar : 0.0;
+}
 constexpr int kTopFxParameters = 4;
 constexpr int kRemixerModes = 24;
 constexpr int kAnimationSlots = 8;
@@ -70,8 +76,8 @@ struct InputControllerState {
 
 struct TrackStateData {
     TrackState state = TrackState::Empty;
-    int sampleLengthBars = 4;
-    float volume = 0.8F;
+    double sampleLengthBars = 1;
+    float volume = kNominalLoopVolume;
     float pan = 0.5F;
     bool muted = false;
     bool inverted = false;
@@ -79,7 +85,7 @@ struct TrackStateData {
 };
 
 struct LooperState {
-    float volume = 0.8F;
+    float volume = kNominalLoopVolume;
     bool muted = false;
     bool inverted = false;
     std::array<TrackStateData, kTracksPerLooper> tracks{};
@@ -105,7 +111,7 @@ struct CenterFxState {
 
 struct SamplerSlotState {
     unsigned triggerCount = 0;
-    bool loaded = false;
+    bool loaded = true;
     bool playing = false;
 };
 

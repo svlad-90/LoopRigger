@@ -1266,9 +1266,7 @@ private:
         if (const auto slot = suffixNumber(id, "animation_"); slot > 0) {
             return indexMatches(state.yaeltex.selectedAnimationSlot, slot, loop_rigger::core::kAnimationSlots);
         }
-        if (const auto slot = suffixNumber(id, "sampler_slot_"); slot > 0 && slot <= loop_rigger::core::kSamplerSlots) {
-            return state.sampler.slots[slot - 1].playing || state.sampler.slots[slot - 1].loaded;
-        }
+        // One-shot pads use the press timer only; loaded slots stay available between hits.
 
         const char* presetSlotIds[] = {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"};
         for (int slot = 0; slot < loop_rigger::core::kPresetSlots; ++slot) {
@@ -4247,7 +4245,7 @@ private:
                         && isPlayableTrack(trackState.state)
                         && !looperState.muted
                         && !trackState.muted;
-                    const auto targetGain = audible ? looperState.volume * trackState.volume : 0.0F;
+                    const auto targetGain = audible ? loop_rigger::audio::loopPlaybackGain(looperState.volume, trackState.volume) : 0.0F;
                     trackGains_[looper][track] = smoothGain(trackGains_[looper][track], targetGain, rate);
                     if (trackGains_[looper][track] <= 0.0001F
                         && trackState.state != loop_rigger::core::TrackState::Recording
@@ -4255,17 +4253,15 @@ private:
                         continue;
                     }
 
-                    auto input = inputCapture_.currentBlockFrame(sample);
-                    const auto recordedPad = audioRuntimeResampleActive_ ? pad : 0.0F;
-                    input.left = input.left * state.micVolume + recordedPad;
-                    input.right = input.right * state.micVolume + recordedPad;
+                    const auto input = inputCapture_.currentBlockFrame(sample);
                     const auto tapeFrame = loopTapeEngine_.processTrackSample(
                         trackState,
                         looper,
                         track,
                         absoluteSample,
                         input,
-                        1.0F);
+                        state.micVolume,
+                        pad);
                     auto left = tapeFrame.left;
                     auto right = tapeFrame.right;
                     if (looperState.inverted || trackState.inverted) {
@@ -4279,7 +4275,8 @@ private:
                     left *= trackGains_[looper][track];
                     right *= trackGains_[looper][track];
                     const auto pan = juce::jlimit(0.0F, 1.0F, trackState.pan);
-                    addToBlock(*block, sample, left * (1.0F - pan * 0.55F), right * (0.45F + pan * 0.55F));
+                    const auto balanced = loop_rigger::audio::balanceTrack({left, right}, pan);
+                    addToBlock(*block, sample, balanced.left, balanced.right);
                 }
             }
         }

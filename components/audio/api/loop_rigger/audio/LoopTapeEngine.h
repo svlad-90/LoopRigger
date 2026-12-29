@@ -12,7 +12,7 @@ namespace loop_rigger::audio {
 struct RecordingPreparation {
     int looperIndex = 0;
     int trackIndex = 0;
-    int lengthBars = 1;
+    double lengthBars = 1;
     float bpm = core::kDefaultTempoBpm;
     double sampleRate = 48000.0;
 };
@@ -51,13 +51,16 @@ public:
         const RealtimeAudioState& state,
         RecordingSyncContext context = {}) noexcept;
 
+    // The mono instrument already has a direct monitor path. Store it without
+    // returning a second live copy through the recording track.
     StereoFrame processTrackSample(
         const TrackAudioState& trackState,
         int looperIndex,
         int trackIndex,
         int absoluteSample,
         StereoFrame input,
-        float inputGain) noexcept;
+        float inputGain,
+        float monitoredInstrument = 0.0F) noexcept;
 
     RealtimeTelemetry telemetry(int transportSample) const noexcept;
 

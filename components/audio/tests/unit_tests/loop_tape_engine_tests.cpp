@@ -1,4 +1,6 @@
 #include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/DrumPads.h"
+#include "loop_rigger/audio/BarPosition.h"
 
 #include <atomic>
 #include <cmath>
@@ -69,7 +71,7 @@ bool near(float actual, float expected)
     return std::abs(actual - expected) < 0.0001F;
 }
 
-void testRecordPlaybackAndSameLengthOverdub()
+void testRecordPlaybackAndOverwrite()
 {
     loop_rigger::audio::LoopTapeEngine engine;
     loop_rigger::audio::RealtimeAudioState state;
@@ -82,6 +84,7 @@ void testRecordPlaybackAndSameLengthOverdub()
     engine.synchronize(state);
     auto frame = engine.processTrackSample(track, 0, 0, 0, {0.25F, -0.25F}, 1.0F);
     expect(near(frame.left, 0.25F) && near(frame.right, -0.25F), "first pass should record input");
+    engine.processTrackSample(track, 0, 0, 1, {0.3F, -0.3F}, 1.0F);
 
     track.state = loop_rigger::core::TrackState::Playing;
     engine.synchronize(state);
@@ -89,10 +92,30 @@ void testRecordPlaybackAndSameLengthOverdub()
     expect(near(frame.left, 0.25F) && near(frame.right, -0.25F), "playback should return recorded input");
 
     track.state = loop_rigger::core::TrackState::Recording;
-    expect(engine.prepareRecording({0, 0, 1, 60.0F, 4.0}), "overdub candidate should prepare");
+    expect(engine.prepareRecording({0, 0, 1, 60.0F, 4.0}), "replacement take should prepare");
+    loop_rigger::audio::RollingInputBuffer history;
+    expect(history.prepare(32), "Prepare a full cycle of silent history");
+    const float silence[16]{};
+    history.pushBlock(silence, silence, 16);
+    history.pushBlock(silence, silence, 16);
+    engine.synchronize(state, {&history, 16, 16, 1.0F});
+    frame = engine.processTrackSample(track, 0, 0, 16, {0.5F, 0.25F}, 1.0F);
+    expect(near(frame.left, 0.5F) && near(frame.right, 0.25F), "Monitor should exclude the old pass");
+    track.state = loop_rigger::core::TrackState::Playing;
     engine.synchronize(state);
-    frame = engine.processTrackSample(track, 0, 0, 0, {0.5F, 0.25F}, 1.0F);
-    expect(near(frame.left, 0.75F) && near(frame.right, 0.0F), "same-length recording should overdub existing tape");
+    frame = engine.processTrackSample(track, 0, 0, 16, {}, 1.0F);
+    expect(near(frame.left, 0.5F) && near(frame.right, 0.25F), "New take replaces old audio");
+    frame = engine.processTrackSample(track, 0, 0, 17, {}, 1.0F);
+    expect(near(frame.left, 0.3F), "Unvisited tape must survive a partial take");
+    track.state = loop_rigger::core::TrackState::Recording;
+    engine.synchronize(state);
+    engine.processTrackSample(track, 0, 0, 32, {}, 1.0F, 0.6F);
+    frame = engine.processTrackSample(track, 0, 0, 48, {}, 1.0F);
+    expect(near(frame.left, 0) && near(frame.right, 0), "Next pass should not monitor previous audio");
+    track.state = loop_rigger::core::TrackState::Playing;
+    engine.synchronize(state);
+    frame = engine.processTrackSample(track, 0, 0, 64, {}, 1.0F);
+    expect(near(frame.left, 0) && near(frame.right, 0), "Silence must erase a pad on wrap");
 }
 
 void testDifferentLengthStartsCleanTape()
@@ -200,9 +223,59 @@ void testRecordingStartsWithPhaseAlignedPreRoll()
 
 } // namespace
 
+void testPadRecording()
+{
+    loop_rigger::audio::DrumPads pads;
+    pads.prepare(48000);
+    loop_rigger::audio::LoopTapeEngine tape;
+    loop_rigger::audio::RealtimeAudioState state;
+    auto& track = state.loopers[0].tracks[0];
+    track.sampleLengthBars = 1;
+    track.state = loop_rigger::core::TrackState::Recording;
+    expect(tape.prepareRecording({0, 0, 1, 120.0F, 48000.0}), "Prepare normal pad take");
+    tape.synchronize(state);
+    pads.trigger(0);
+    float hit = 0;
+    for (int i = 0; i < 128; ++i) {
+        hit = pads.next();
+        const auto monitor = tape.processTrackSample(track, 0, 0, i, {0.1F, 0.2F}, 0.5F, hit);
+        expect(near(monitor.left, 0.05F) && near(monitor.right, 0.1F), "Direct pad must not be monitored twice");
+    }
+    expect(std::abs(hit) > 0.001F, "Expected audible drum transient");
+    track.state = loop_rigger::core::TrackState::Playing;
+    tape.synchronize(state);
+    const auto replay = tape.processTrackSample(track, 0, 0, 96127, {}, 1.0F);
+    expect(near(replay.left, 0.05F + hit) && near(replay.right, 0.1F + hit), "Tape must retain mic and pad independently");
+}
+
 int main()
 {
-    testRecordPlaybackAndSameLengthOverdub();
+    testPadRecording();
+    using loop_rigger::audio::barEighth;
+    for (int i = 0; i < 16; ++i) {
+        expect(barEighth(i * 12000, 48000, 120) == i % 8, "Eighth must advance on each boundary");
+        expect(barEighth(i * 12000 + 11999, 48000, 120) == i % 8, "Eighth must not advance early");
+    }
+    expect(barEighth(44100, 44100, 120) == 4, "Bar indicator must respect device rate");
+    expect(barEighth(0, 0, 124) == -1, "No audio clock should disable the indicator");
+    for (int divisor = 2; divisor <= 64; divisor *= 2) {
+        loop_rigger::audio::LoopTapeEngine tape;
+        loop_rigger::audio::RealtimeAudioState state;
+        auto& track = state.loopers[0].tracks[0];
+        track.sampleLengthBars = 1.0 / divisor;
+        track.state = loop_rigger::core::TrackState::Recording;
+        expect(tape.prepareRecording({0, 0, track.sampleLengthBars, 124.0F, 48000.0}), "Prepare fractional tape");
+        tape.synchronize(state);
+        const auto bar = 48000.0 * 240 / 124;
+        const int boundary = static_cast<int>(std::round(128 * bar));
+        expect(tape.telemetry(boundary).tracks[0][0].positionSamples == 0, "Stay aligned after 128 bars");
+        tape.processTrackSample(track, 0, 0, 0, {0.5F, 0.5F}, 1.0F);
+        track.state = loop_rigger::core::TrackState::Playing;
+        tape.synchronize(state);
+        const int repeat = static_cast<int>(std::round(bar / divisor));
+        expect(near(tape.processTrackSample(track, 0, 0, repeat, {}, 1.0F).left, 0.5F), "Repeat on fractional boundary");
+    }
+    testRecordPlaybackAndOverwrite();
     testDifferentLengthStartsCleanTape();
     testRecordedTapeDoesNotResizeWithTempo();
     testRealtimePathDoesNotManageMemory();

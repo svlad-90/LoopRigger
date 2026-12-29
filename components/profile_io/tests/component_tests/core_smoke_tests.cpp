@@ -229,7 +229,15 @@ void testYaeltexPerformanceCommands()
     engine.handle(yaeltexCommand(CommandType::SetCenterFxJoystick, 1, 0.25F));
     engine.handle(yaeltexCommand(CommandType::SetTempo, 0, 0.5F));
     engine.handle(yaeltexCommand(CommandType::SetMasterParameter, 4, 0.5F));
+    for (const auto& slot : engine.state().sampler.slots)
+        expect(slot.loaded && !slot.playing, "Default sounds should be ready and silent");
     engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 6));
+    engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 6));
+    expect(engine.state().sampler.slots[6].triggerCount == 2, "Repeat hits must retrigger");
+    engine.handle(yaeltexCommand(CommandType::ClearSamplerSlot, 5));
+    engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 5));
+    expect(!engine.state().sampler.slots[5].loaded && !engine.state().sampler.slots[5].playing,
+           "Cleared pads should not restore the factory sound on press");
     engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 3, 0.35F));
     engine.handle(yaeltexCommand(CommandType::ToggleTrackSelection, 2));
     engine.handle(yaeltexCommand(CommandType::ToggleTrackMute, 1));
