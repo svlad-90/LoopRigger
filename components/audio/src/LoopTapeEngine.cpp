@@ -20,6 +20,7 @@ struct LoopTape {
     int lengthSamples = 0;
     double lengthBars = 0;
     double periodSamples = 0;
+    double recordedBpm = 1;
     int recordedSamples = 0;
     bool hasAudio = false;
 };
@@ -36,12 +37,12 @@ double loopLengthSamples(double sampleLengthBars, float bpm, double sampleRate)
     return std::max(1.0, seconds * sampleRate);
 }
 
-int tapePosition(const LoopTape& tape, int sample) noexcept
+int tapePosition(const LoopTape& tape, double sample) noexcept
 {
     // Round each cycle boundary against transport, not the preceding cycle.
     const auto cycle = std::floor((sample + 0.5) / tape.periodSamples);
-    const auto start = static_cast<int>(std::round(cycle * tape.periodSamples));
-    return std::clamp(sample - start, 0, tape.lengthSamples - 1);
+    const auto start = std::round(cycle * tape.periodSamples);
+    return std::clamp(static_cast<int>(sample - start), 0, tape.lengthSamples - 1);
 }
 
 bool isRecording(core::TrackState state) noexcept
@@ -108,7 +109,8 @@ void discardPreparedTape(TrackStorage& storage) noexcept
 
 StereoFrame writeTapeSample(
     LoopTape& tape,
-    int absoluteSample,
+    double sourceSample,
+    double speed,
     StereoFrame input,
     float inputGain,
     float monitoredInstrument = 0.0F) noexcept
@@ -116,25 +118,28 @@ StereoFrame writeTapeSample(
     if (tape.lengthSamples <= 0) {
         return {input.left * inputGain, input.right * inputGain};
     }
-    const auto normalizedSample = absoluteSample >= 0 ? absoluteSample : 0;
-    const auto tapeIndex = tapePosition(tape, normalizedSample);
-    const auto position = static_cast<std::size_t>(tapeIndex);
     const auto left = input.left * inputGain;
     const auto right = input.right * inputGain;
-    // Replace at the transport head, even when the new input is silence.
-    tape.left[position] = clampSample(left + monitoredInstrument);
-    tape.right[position] = clampSample(right + monitoredInstrument);
-    if (!tape.written[position]) {
-        tape.written[position] = true;
-        ++tape.recordedSamples;
-        tape.hasAudio = true;
+    // At higher speeds one input frame crosses several physical tape cells.
+    const auto end = std::ceil(sourceSample + speed);
+    for (auto i = std::ceil(sourceSample); i < end; ++i) {
+        const auto position = static_cast<std::size_t>(tapePosition(tape, i));
+        tape.left[position] = clampSample(left + monitoredInstrument);
+        tape.right[position] = clampSample(right + monitoredInstrument);
+        if (!tape.written[position]) {
+            tape.written[position] = true;
+            ++tape.recordedSamples;
+            tape.hasAudio = true;
+        }
     }
     return {left, right};
 }
 
 void seedRecordingFromHistory(
     TrackStorage& storage,
-    const RecordingSyncContext& context) noexcept
+    const RecordingSyncContext& context,
+    double startPosition,
+    double speed) noexcept
 {
     if (!storage.acceptingRecording || context.inputHistory == nullptr
         || context.preRollSamples <= 0 || context.currentTransportSample <= 0) {
@@ -150,12 +155,12 @@ void seedRecordingFromHistory(
         availableBeforeBlock,
         context.currentTransportSample
     });
-    const auto firstTransportSample = context.currentTransportSample - sampleCount;
     for (int offset = 0; offset < sampleCount; ++offset) {
         const auto samplesBeforeStart = sampleCount - offset;
         writeTapeSample(
             storage.active,
-            firstTransportSample + offset,
+            std::max(0.0, startPosition - samplesBeforeStart * speed),
+            speed,
             context.inputHistory->frameBeforeCurrentBlock(samplesBeforeStart),
             context.inputGain);
     }
@@ -164,6 +169,17 @@ void seedRecordingFromHistory(
 } // namespace
 
 struct LoopTapeEngine::Impl {
+    double weightedSamples = 0;
+    double previousBlockBpm = 0;
+    int anchor = 0;
+    int generation = 0;
+    double bpm = 0;
+
+    double position(int sample) const noexcept
+    {
+        return weightedSamples + (static_cast<double>(sample) - anchor) * bpm;
+    }
+
     std::array<std::array<TrackStorage, core::kTracksPerLooper>, core::kLoopers> tracks;
     std::array<std::array<core::TrackState, core::kTracksPerLooper>, core::kLoopers> previousStates{};
 };
@@ -202,6 +218,7 @@ bool LoopTapeEngine::prepareRecording(const RecordingPreparation& preparation)
             try {
                 auto& tape = storage.prepared;
                 tape.lengthBars = preparation.lengthBars;
+                tape.recordedBpm = preparation.bpm;
                 tape.periodSamples = loopLengthSamples(
                     preparation.lengthBars,
                     preparation.bpm,
@@ -246,6 +263,20 @@ void LoopTapeEngine::synchronize(
     const RealtimeAudioState& state,
     RecordingSyncContext context) noexcept
 {
+    // Integrate tempo changes at block boundaries without moving the playhead.
+    if (state.restartGeneration != impl_->generation) {
+        impl_->previousBlockBpm = 0;
+        impl_->generation = state.restartGeneration;
+        impl_->anchor = 0;
+        impl_->weightedSamples = 0;
+    } else if (impl_->bpm > 0 && state.bpm != impl_->bpm) {
+        // All updates at this boundary share the same preceding input block.
+        if (impl_->anchor != context.currentTransportSample)
+            impl_->previousBlockBpm = impl_->bpm;
+        impl_->weightedSamples = impl_->position(context.currentTransportSample);
+        impl_->anchor = context.currentTransportSample;
+    }
+    impl_->bpm = std::max(1.0F, state.bpm);
     for (int looper = 0; looper < core::kLoopers; ++looper) {
         for (int track = 0; track < core::kTracksPerLooper; ++track) {
             const auto previous = impl_->previousStates[looper][track];
@@ -268,8 +299,12 @@ void LoopTapeEngine::synchronize(
                 } else if (!storage.acceptingRecording) {
                     storage.acceptingRecording = takePreparedTape(storage, trackState.sampleLengthBars);
                 }
-                if (startedRecording && !canReuseTape) {
-                    seedRecordingFromHistory(storage, context);
+                if (startedRecording && !canReuseTape && storage.acceptingRecording) {
+                    const auto historyBpm = impl_->anchor == context.currentTransportSample && impl_->previousBlockBpm > 0
+                        ? impl_->previousBlockBpm : impl_->bpm;
+                    seedRecordingFromHistory(storage, context,
+                        impl_->position(context.currentTransportSample) / tape.recordedBpm,
+                        historyBpm / tape.recordedBpm);
                 }
             } else if (current == core::TrackState::Playing && isRecording(previous)) {
                 tape.hasAudio = tape.recordedSamples > 0;
@@ -310,18 +345,30 @@ StereoFrame LoopTapeEngine::processTrackSample(
             : StereoFrame{};
     }
 
-    const auto normalizedSample = absoluteSample >= 0 ? absoluteSample : 0;
-    const auto tapeIndex = tapePosition(tape, normalizedSample);
-    const auto position = static_cast<std::size_t>(tapeIndex);
-
+    const auto source = std::max(0.0, impl_->position(absoluteSample) / tape.recordedBpm);
     if (isRecording(trackState.state)) {
-        return writeTapeSample(tape, absoluteSample, input, inputGain, monitoredInstrument);
+        return writeTapeSample(tape, source, impl_->bpm / tape.recordedBpm, input, inputGain, monitoredInstrument);
     }
-
-    if (trackState.state != core::TrackState::Playing || !tape.hasAudio || !tape.written[position]) {
+    if (trackState.state != core::TrackState::Playing || !tape.hasAudio) {
         return {};
     }
-    return {tape.left[position], tape.right[position]};
+    const auto base = std::floor(source);
+    const auto a = tapePosition(tape, base);
+    if (source == base)
+        return tape.written[a] ? StereoFrame{tape.left[a], tape.right[a]} : StereoFrame{};
+    const auto b = tapePosition(tape, base + 1);
+    const auto blend = static_cast<float>(source - base);
+    const auto read = [&](const auto& channel) {
+        const auto first = tape.written[a] ? channel[a] : 0.0F;
+        const auto second = tape.written[b] ? channel[b] : 0.0F;
+        return first + blend * (second - first);
+    };
+    return {read(tape.left), read(tape.right)};
+}
+
+double LoopTapeEngine::transportBeats(int sample, double sampleRate) const noexcept
+{
+    return impl_->position(sample) / (60.0 * std::max(1.0, sampleRate));
 }
 
 RealtimeTelemetry LoopTapeEngine::telemetry(int transportSample) const noexcept
@@ -336,7 +383,7 @@ RealtimeTelemetry LoopTapeEngine::telemetry(int transportSample) const noexcept
             output.lengthSamples = tape.lengthSamples;
             output.recordedSamples = tape.recordedSamples;
             output.positionSamples = tape.lengthSamples > 0
-                ? tapePosition(tape, result.transportSample)
+                ? tapePosition(tape, std::floor(impl_->position(result.transportSample) / tape.recordedBpm))
                 : 0;
             output.hasAudio = tape.hasAudio;
             output.acceptingRecording = storage.acceptingRecording;

@@ -191,6 +191,7 @@ void testTrackRecordingUsesSelectedLengthUntilStopped()
 void testSampleLengthSelectionDoesNotResizeRecordedTracks()
 {
     LiveLoopingEngine engine;
+    expect(engine.state().selectedSampleLengthBars == 0.25, "Default recording length must be one beat");
     const MidiMapper mapper(makeYaeltexLiveLoopingProfile());
     for (int i = 0; i < 8; ++i) {
         const auto grid = mapper.mapMidi({MidiMessageType::ControlChange, 0, 36 + i, 127});

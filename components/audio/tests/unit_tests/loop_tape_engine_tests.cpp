@@ -141,7 +141,7 @@ void testDifferentLengthStartsCleanTape()
     expect(near(frame.left, 0.1F) && near(frame.right, 0.2F), "different length should replace old tape content");
 }
 
-void testRecordedTapeDoesNotResizeWithTempo()
+void testTempoChangesPreservePhaseAndChangeSpeed()
 {
     loop_rigger::audio::LoopTapeEngine engine;
     loop_rigger::audio::RealtimeAudioState state;
@@ -151,13 +151,34 @@ void testRecordedTapeDoesNotResizeWithTempo()
     track.state = loop_rigger::core::TrackState::Recording;
     expect(engine.prepareRecording({0, 0, 1, 60.0F, 4.0}), "tempo test tape should prepare");
     engine.synchronize(state);
+    engine.processTrackSample(track, 0, 0, 0, {0.8F, 0.8F}, 1.0F);
     engine.processTrackSample(track, 0, 0, 15, {0.4F, 0.4F}, 1.0F);
 
     track.state = loop_rigger::core::TrackState::Playing;
     state.bpm = 120.0F;
-    engine.synchronize(state);
+    engine.synchronize(state, {nullptr, 15});
     const auto frame = engine.processTrackSample(track, 0, 0, 15, {}, 1.0F);
-    expect(near(frame.left, 0.4F), "tempo changes should not resize an existing physical tape");
+    expect(near(frame.left, 0.4F), "Changing tempo must not jump to another tape position");
+    expect(near(engine.processTrackSample(track, 0, 0, 23, {}, 1.0F).left, 0.4F), "Double tempo halves the cycle");
+    expect(engine.telemetry(23).tracks[0][0].positionSamples == 15, "Display must follow tape speed");
+    state.bpm = 30.0F;
+    engine.synchronize(state, {nullptr, 23});
+    expect(near(engine.processTrackSample(track, 0, 0, 24, {}, 1.0F).left, 0.6F), "Interpolate across wrap");
+    expect(near(engine.processTrackSample(track, 0, 0, 25, {}, 1.0F).left, 0.8F), "Slow playback reaches the downbeat");
+    expect(std::abs(engine.transportBeats(25, 4.0) - 8.0) < 0.00001, "Transport must retain beat phase");
+    ++state.restartGeneration;
+    engine.synchronize(state);
+    expect(engine.telemetry(0).tracks[0][0].positionSamples == 0, "Restart resets tempo history");
+    state.bpm = 120.0F;
+    track.state = loop_rigger::core::TrackState::Recording;
+    engine.synchronize(state);
+    for (int i = 0; i < 8; ++i)
+        engine.processTrackSample(track, 0, 0, i, {0.25F, 0.25F}, 1.0F);
+    track.state = loop_rigger::core::TrackState::Playing;
+    state.bpm = 60.0F;
+    engine.synchronize(state, {nullptr, 8});
+    for (int i = 8; i < 24; ++i)
+        expect(near(engine.processTrackSample(track, 0, 0, i, {}, 1.0F).left, 0.25F), "Fast overwrite must not leave holes");
 }
 
 void testRealtimePathDoesNotManageMemory()
@@ -219,6 +240,19 @@ void testRecordingStartsWithPhaseAlignedPreRoll()
         const auto frame = engine.processTrackSample(track, 0, 0, sample, {}, 1.0F);
         expect(near(frame.left, previous[sample]), "pre-roll should keep its original shared-transport position");
     }
+
+    loop_rigger::audio::LoopTapeEngine changed;
+    track.state = loop_rigger::core::TrackState::Empty;
+    changed.synchronize(state);
+    state.bpm = 120.0F;
+    changed.synchronize(state, {&history, 4, 4, 1.0F});
+    track.state = loop_rigger::core::TrackState::Recording;
+    expect(changed.prepareRecording({0, 0, 1, 120.0F, 4.0}), "Prepare tape after tempo change");
+    changed.synchronize(state, {&history, 4, 4, 1.0F});
+    expect(changed.telemetry(4).tracks[0][0].recordedSamples == 2, "Pre-roll must use the previous block's tempo");
+    track.state = loop_rigger::core::TrackState::Playing;
+    changed.synchronize(state);
+    expect(near(changed.processTrackSample(track, 0, 0, 10, {}, 1.0F).left, previous[0]), "Pre-roll attack must retain phase");
 }
 
 } // namespace
@@ -229,6 +263,7 @@ void testPadRecording()
     pads.prepare(48000);
     loop_rigger::audio::LoopTapeEngine tape;
     loop_rigger::audio::RealtimeAudioState state;
+    state.bpm = 120.0F;
     auto& track = state.loopers[0].tracks[0];
     track.sampleLengthBars = 1;
     track.state = loop_rigger::core::TrackState::Recording;
@@ -251,13 +286,12 @@ void testPadRecording()
 int main()
 {
     testPadRecording();
-    using loop_rigger::audio::barEighth;
-    for (int i = 0; i < 16; ++i) {
-        expect(barEighth(i * 12000, 48000, 120) == i % 8, "Eighth must advance on each boundary");
-        expect(barEighth(i * 12000 + 11999, 48000, 120) == i % 8, "Eighth must not advance early");
+    using loop_rigger::audio::barSixteenth;
+    for (int i = 0; i < 32; ++i) {
+        expect(barSixteenth(i / 4.0) == i % 16, "Sixteenth must advance on each boundary");
+        expect(barSixteenth((i * 6000 + 5999) / 24000.0) == i % 16, "Sixteenth must not advance early");
     }
-    expect(barEighth(44100, 44100, 120) == 4, "Bar indicator must respect device rate");
-    expect(barEighth(0, 0, 124) == -1, "No audio clock should disable the indicator");
+    expect(barSixteenth(-1.0) == -1, "Invalid position should disable the indicator");
     for (int divisor = 2; divisor <= 64; divisor *= 2) {
         loop_rigger::audio::LoopTapeEngine tape;
         loop_rigger::audio::RealtimeAudioState state;
@@ -277,7 +311,7 @@ int main()
     }
     testRecordPlaybackAndOverwrite();
     testDifferentLengthStartsCleanTape();
-    testRecordedTapeDoesNotResizeWithTempo();
+    testTempoChangesPreservePhaseAndChangeSpeed();
     testRealtimePathDoesNotManageMemory();
     testRecordingStartsWithPhaseAlignedPreRoll();
     std::cout << "Loop tape engine tests passed\n";

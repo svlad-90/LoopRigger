@@ -144,7 +144,7 @@ struct EngineState {
     MasterState master;
     YaeltexSurfaceState yaeltex;
     int selectedLooper = 0;
-    double selectedSampleLengthBars = 1;
+    double selectedSampleLengthBars = 1.0 / kBeatsPerBar;
     ResampleMode resampleMode = ResampleMode::Off;
     std::vector<std::string> eventLog;
 };

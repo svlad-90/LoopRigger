@@ -62,6 +62,7 @@ public:
         float inputGain,
         float monitoredInstrument = 0.0F) noexcept;
 
+    double transportBeats(int sample, double sampleRate) const noexcept;
     RealtimeTelemetry telemetry(int transportSample) const noexcept;
 
 private:

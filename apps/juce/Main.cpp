@@ -3114,7 +3114,7 @@ public:
         row.removeFromLeft(8);
         midiSettingsButton_.setBounds(row.removeFromLeft(104));
         row.removeFromLeft(16);
-        barBounds_ = row.removeFromLeft(280).reduced(0, 3);
+        barBounds_ = row.removeFromLeft(320).reduced(0, 3);
 
         row = controls.removeFromTop(32);
         masterGainLabel_.setBounds(row.removeFromLeft(70));
@@ -3149,16 +3149,19 @@ public:
             return;
         const auto width = barBounds_.getWidth() / 4;
         graphics.setFont(juce::Font(juce::FontOptions(14.0F, juce::Font::bold)));
-        for (int i = 0; i < 8; ++i) {
-            const bool active = i == currentEighth_;
-            const bool beat = i % 2 == 0;
-            const auto cell = barBounds_.withX(barBounds_.getX() + (i / 2) * width + (i % 2) * (width - 5) / 2)
-                                  .withWidth((width - 5) / 2 - 2);
+        constexpr const char* labels[] = {"1", "e", "&", "a", "2", "e", "&", "a",
+                                          "3", "e", "&", "a", "4", "e", "&", "a"};
+        const auto step = (width - 4) / 4;
+        for (int i = 0; i < 16; ++i) {
+            const bool active = i == currentSixteenth_;
+            const bool beat = i % 4 == 0;
+            const auto cell = barBounds_.withX(barBounds_.getX() + (i / 4) * width + (i % 4) * step)
+                                  .withWidth(step - 2);
             graphics.setColour(active ? juce::Colour(i == 0 ? 0xffffce42 : 0xff43d3e6)
                                       : juce::Colour(beat ? 0xff364246 : 0xff20282b));
             graphics.fillRoundedRectangle(cell.toFloat(), 3.0F);
             graphics.setColour(active ? juce::Colours::black : juce::Colour(0xffc7d0d2));
-            graphics.drawText(beat ? juce::String(i / 2 + 1) : juce::String("&"), cell, juce::Justification::centred);
+            graphics.drawText(juce::String(labels[i]), cell, juce::Justification::centred);
         }
     }
 
@@ -4273,7 +4276,8 @@ private:
             lastRestartGeneration_ = state.restartGeneration;
         }
         const auto start = sampleCounter_.load();
-        const auto bpm = std::max(1.0F, state.bpm);
+        const auto firstBeat = loopTapeEngine_.transportBeats(start, rate);
+        const auto beatsPerSample = std::max(1.0F, state.bpm) / (60.0 * rate);
         const auto transportGain = state.transportPlaying ? 1.0F : 0.0F;
 
         for (int sample = 0; sample < samples; ++sample) {
@@ -4281,8 +4285,7 @@ private:
             const auto pad = pads_.next();
             if (sampler != nullptr)
                 addToBlock(*sampler, sample, pad, pad);
-            const auto time = static_cast<double>(absoluteSample) / rate;
-            const auto beat = time * bpm / 60.0;
+            const auto beat = firstBeat + sample * beatsPerSample;
             const auto sidechain = sidechainValue_.load() ? duck(beat) : 1.0F;
 
             for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
@@ -4348,11 +4351,11 @@ private:
         }
         loopTapeEngine_.reclaimUnusedStorage();
         const auto& state = engine_.state();
-        const auto eighth = state.transport.playing && audioEnabledValue_.load() && runtime_.errors.empty()
-            ? loop_rigger::audio::barEighth(sampleCounter_.load(), sampleRate_.load(), state.transport.bpm)
+        const auto sixteenth = state.transport.playing && audioEnabledValue_.load() && runtime_.errors.empty()
+            ? audioSixteenth_.load()
             : -1;
-        if (eighth != currentEighth_) {
-            currentEighth_ = eighth;
+        if (sixteenth != currentSixteenth_) {
+            currentSixteenth_ = sixteenth;
             repaint(barBounds_);
         }
         if (std::abs(static_cast<float>(tempo_.getValue()) - state.transport.bpm) > 0.01F) {
@@ -4501,6 +4504,8 @@ private:
 
     void publishRealtimeTelemetry(int processedSamples) noexcept
     {
+        const auto beats = loopTapeEngine_.transportBeats(sampleCounter_.load(), sampleRate_.load());
+        audioSixteenth_.store(loop_rigger::audio::barSixteenth(beats));
         const auto interval = std::max(1, static_cast<int>(sampleRate_.load() / 30.0));
         telemetryPublishAccumulator_ += std::max(0, processedSamples);
         if (telemetryPublishAccumulator_ < interval) {
@@ -4545,7 +4550,7 @@ private:
     juce::Slider masterGain_;
     juce::Label tempoLabel_;
     juce::Rectangle<int> barBounds_;
-    int currentEighth_ = -1;
+    int currentSixteenth_ = -1;
     juce::Slider tempo_;
     juce::Label status_;
     juce::TextEditor snapshot_;
@@ -4554,6 +4559,7 @@ private:
     std::unique_ptr<ProfileSurfaceComponent> synthSurface_;
     std::atomic<double> sampleRate_{48000.0};
     std::atomic<int> sampleCounter_{0};
+    std::atomic<int> audioSixteenth_{0};
     std::atomic<bool> audioEnabledValue_{true};
     std::atomic<bool> loop1Value_{true};
     std::atomic<bool> loop2Value_{true};
