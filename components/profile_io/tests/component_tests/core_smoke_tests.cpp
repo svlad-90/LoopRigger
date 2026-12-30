@@ -1,4 +1,5 @@
 #include "loop_rigger/control/ControlMapping.h"
+#include "loop_rigger/control/ClearLooperGesture.h"
 #include "loop_rigger/core/LiveLoopingEngine.h"
 
 #if LIVELOOPING_HAS_PROFILE_IO
@@ -175,7 +176,10 @@ void testTrackRecordingUsesSelectedLengthUntilStopped()
 
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 2));
     engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 4));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
     engine.handle(yaeltexCommand(CommandType::StartResampleSelectedLooper));
+    expect(engine.recordingTarget(-1) == 1 && engine.recordingTarget(0) == -1, "Only free tapes accept resampling");
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 1));
 
     auto state = engine.state();
@@ -186,6 +190,30 @@ void testTrackRecordingUsesSelectedLengthUntilStopped()
     state = engine.state();
     expect(state.loopers[2].tracks[1].state == TrackState::Playing, "second record press should close L3 T2 into playback");
     expect(state.resampleMode == ResampleMode::Off, "stopping recording should stop resample mode");
+    expect(state.loopers[2].tracks[0].volume == 0 && state.loopers[2].tracks[1].volume == 1,
+           "Local bounce must replace the source in the monitor");
+
+    engine.handle(yaeltexCommand(CommandType::SetTrackVolume, 0, 0.6F));
+    engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 2, 0.4F));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackSelection, 1));
+    engine.handle(yaeltexCommand(CommandType::StartResampleSelectedLooper));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, -1));
+    state = engine.state();
+    expect(!state.loopers[2].tracks[0].resampleSource && state.loopers[2].tracks[1].resampleSource,
+           "Select T must isolate local sources");
+    engine.handle(yaeltexCommand(CommandType::StopRecording));
+    state = engine.state();
+    expect(state.loopers[2].volume == 0.4F && state.loopers[2].tracks[0].volume == 0.6F
+           && !state.loopers[2].tracks[1].selected, "Local bounce retains bank and unrelated tracks");
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 0));
+    engine.handle(yaeltexCommand(CommandType::StartResampleAllLoopers));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, -1));
+    expect(engine.state().loopers[2].tracks[2].resampleSource, "Remote tape contributes to all");
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, -1));
+    state = engine.state();
+    expect(state.loopers[2].volume == 0 && state.loopers[2].tracks[2].state == TrackState::Playing
+           && state.loopers[0].volume == 1 && state.loopers[0].tracks[0].state == TrackState::Playing,
+           "All replaces the mix but keeps original tapes");
 }
 
 void testSampleLengthSelectionDoesNotResizeRecordedTracks()
@@ -198,13 +226,18 @@ void testSampleLengthSelectionDoesNotResizeRecordedTracks()
         if (grid)
             engine.handle(*grid);
         expect(grid && engine.state().yaeltex.selectedClockDivision == i, "Repeater grid should select its own division");
+        const auto up = mapper.mapMidi({MidiMessageType::ControlChange, 0, 36 + i, 0});
+        expect(up && up->type == CommandType::ReleaseRepeater && up->index == i, "Each key must deliver its release");
+        if (up)
+            engine.handle(*up);
+        expect(engine.state().yaeltex.repeaterSlot == -1, "Grid waits for explicit pad selection");
         if (i < 6) {
             const auto fraction = mapper.mapMidi({MidiMessageType::ControlChange, 0, 80 + i, 0});
             if (fraction)
                 engine.handle(*fraction);
             expect(fraction && engine.state().selectedSampleLengthBars == 0.125 / (1 << i), "Fraction CC must select a fraction of a beat");
-            if (grid)
-                engine.handle(*grid);
+            if (up)
+                engine.handle(*up);
             expect(engine.state().selectedSampleLengthBars == 0.125 / (1 << i), "Repeater must not resize recording");
         }
         const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, 72 + i, 0});
@@ -280,8 +313,8 @@ void testYaeltexPerformanceCommands()
     expect(state.sampler.slots[6].playing, "sampler slot should become playing");
     expect(state.loopers[3].volume == 0.35F, "looper volume command should target its indexed looper");
     expect(state.loopers[state.selectedLooper].tracks[2].selected, "track selection command should toggle track selection on the selected looper");
-    expect(state.loopers[state.selectedLooper].tracks[1].muted, "track mute command should toggle selected looper track mute");
-    expect(state.loopers[2].muted, "looper mute command should toggle indexed looper mute");
+    expect(state.loopers[state.selectedLooper].tracks[1].volume == 0, "Mute zeros selected track fader");
+    expect(state.loopers[2].volume == 0, "Mute zeros indexed looper fader");
     expect(state.loopers[state.selectedLooper].tracks[3].inverted, "track invert command should toggle selected looper track invert");
     expect(state.loopers[1].inverted, "looper invert command should toggle indexed looper invert");
     expect(state.yaeltex.selectedClockDivision == 5, "clock division command should store selected division");
@@ -355,6 +388,78 @@ void testKaossPadMapping()
 
 void checkMasterRows(const MidiMapper& mapper)
 {
+    LiveLoopingEngine tempo;
+    const auto position = [&] { return loop_rigger::core::tempoPosition(tempo.state().transport.bpm); };
+    expect(std::round(position() * 127.0F) == 56, "Startup tempo ring should show 124 BPM");
+    for (int cc : {0, 56, 64, 127}) {
+        const auto turn = mapper.mapMidi({MidiMessageType::ControlChange, 0, 8, cc});
+        if (turn)
+            tempo.handle(*turn);
+        expect(turn && turn->type == CommandType::SetTempo && std::round(position() * 127.0F) == cc,
+               "Tempo feedback must round-trip CC8 including endpoints");
+    }
+    for (int ccNumber : {14, 15}) {
+        for (int value : {0, 127}) {
+            const auto mapped = mapper.mapMidi({MidiMessageType::ControlChange, 0, ccNumber, value});
+            expect(mapped && mapped->type == CommandType::SetMasterParameter
+                   && mapped->index == (ccNumber == 14 ? 5 : 7) && mapped->value == value / 127.0F,
+                   "Sampler distortion and mix must both reach zero and maximum");
+        }
+    }
+    LiveLoopingEngine engine;
+    const auto reset = mapper.mapMidi({MidiMessageType::ControlChange, 0, 87, 127});
+    const auto gui = mapper.mapWidget({"reset_volume_pan", WidgetEventType::Press, 1.0F});
+    expect(reset && gui && reset->type == CommandType::ResetVolumePan && gui->type == reset->type,
+           "Length row last key resets volume and pan");
+    expect(!mapper.mapMidi({MidiMessageType::ControlChange, 0, 87, 0}), "Ignore reset release");
+    const char* ids[] = {"master_output_volume", "master_pan", "master_distortion", "master_distortion_dry_wet",
+                         "master_pitch_shift", "master_pitch_dry_wet"};
+    const int numbers[] = {10, 11, 14, 15, 12, 13};
+    const int indices[] = {4, 6, 5, 7, 1, 3};
+    const float defaults[] = {1.0F, 0.5F, 0.0F, 0.0F, 0.5F, 1.0F};
+    for (int i = 0; i < 6; ++i) {
+        for (const int value : {0, 64, 127}) {
+            const auto turn = mapper.mapMidi({MidiMessageType::ControlChange, 0, numbers[i], value});
+            const bool centred = numbers[i] == 11 || numbers[i] == 12;
+            const float expected = centred && value == 64 ? 0.5F : value / 127.0F;
+            expect(turn && turn->index == indices[i] && turn->value == expected, "Sampler encoder range and centre");
+        }
+        const auto press = mapper.mapMidi({MidiMessageType::ControlChange, 2, numbers[i], 127});
+        const auto click = mapper.mapWidget({ids[i], WidgetEventType::Press, 1.0F});
+        expect(press && click && press->type == CommandType::SetMasterParameter && click->type == press->type
+               && press->index == indices[i] && click->index == indices[i]
+               && press->value == defaults[i] && click->value == defaults[i], "Sampler reset must affect only its own knob");
+        expect(!mapper.mapMidi({MidiMessageType::ControlChange, 2, numbers[i], 0}), "CC release cannot reset");
+        expect(!mapper.hasMidiBinding({MidiMessageType::Note, 2, numbers[i], 127}), "No Note alias for sampler switches");
+        if (press) {
+            engine.handle(yaeltexCommand(CommandType::SetMasterParameter, indices[i], 0.3F));
+            engine.handle(*press);
+            expect(engine.state().master.parameters[indices[i]] == defaults[i], "Single press resets sampler parameter");
+        }
+    }
+    engine.handle(yaeltexCommand(CommandType::SetTrackVolume, 1, 0.2F));
+    engine.handle(yaeltexCommand(CommandType::SetTrackPan, 1, 0.9F));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackMute, 1));
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 2));
+    engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 2, 0.4F));
+    engine.handle(yaeltexCommand(CommandType::SetLooperPan, 2, 0.1F));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    loop_rigger::control::ClearLooperGesture confirmation;
+    if (reset && confirmation.update(0, true, 0))
+        engine.handle(*reset);
+    confirmation.update(0, false, 50);
+    expect(engine.state().loopers[2].volume == 0.4F && confirmation.led() == 13,
+           "First press only arms the mix reset");
+    if (reset && confirmation.update(0, true, 999))
+        engine.handle(*reset);
+    const auto& state = engine.state();
+    expect(state.loopers[0].tracks[1].volume == 1 && state.loopers[0].tracks[1].pan == 0.5F
+           && !state.loopers[0].tracks[1].isMuted(), "Reset restores zeroed FL faders too");
+    expect(state.loopers[2].volume == 1 && state.loopers[2].pan == 0.5F
+           && state.loopers[2].tracks[0].state == TrackState::Recording && state.transport.playing,
+           "Reset bank without restarting transport or stopping recording");
+    const auto centre = mapper.mapMidi({MidiMessageType::ControlChange, 0, 11, 64});
+    expect(centre && centre->value == 0.5F, "Pan CC64 must be exactly centred");
     const int cc[] = {9, 13, 10, 14};
     for (int i = 0; i < 4; ++i) {
         const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, cc[i], 84});
@@ -365,6 +470,198 @@ void checkMasterRows(const MidiMapper& mapper)
 
 void checkYaeltexButtons(const MidiMapper& mapper)
 {
+    LiveLoopingEngine repeater;
+    auto key = [&](int channel, int cc, int value) {
+        const auto action = mapper.mapMidi({MidiMessageType::ControlChange, channel, cc, value});
+        if (action)
+            repeater.handle(*action);
+    };
+    const auto& surface = repeater.state().yaeltex;
+    key(0, 38, 127);
+    expect(surface.repeaterSlot == -1, "No live input capture when arming grid");
+    key(1, 41, 127);
+    key(1, 41, 0);
+    expect(surface.repeaterSlot == 1 && repeater.state().sampler.slots[1].triggerCount == 1,
+           "Selecting a pad also plays it immediately, but release does not");
+    key(1, 41, 127);
+    key(1, 41, 0);
+    expect(surface.repeaterSlot == 1 && repeater.state().sampler.slots[1].triggerCount == 2,
+           "Pressing the same pad retriggers without cancelling the grid");
+    expect(repeater.state().transport.playing, "Repeater starts the common clock");
+    const auto sync = mapper.mapWidget({"master_tempo", WidgetEventType::Press, 1.0F});
+    expect(sync && sync->type == CommandType::AlignTransport, "Tempo click aligns without rewinding");
+    const auto previousBpm = repeater.state().transport.bpm;
+    const auto previousGeneration = repeater.state().transport.restartGeneration;
+    const auto previousAlignment = repeater.state().transport.alignmentGeneration;
+    key(2, 8, 127);
+    key(2, 8, 0);
+    expect(repeater.state().transport.restartGeneration == previousGeneration
+           && repeater.state().transport.alignmentGeneration == previousAlignment + 1
+           && repeater.state().transport.bpm == previousBpm && surface.repeaterSlot == 1,
+           "Tempo press resets phase once, preserving BPM and capture");
+    expect(surface.repeaterSlot == 1 && surface.selectedClockDivision == 2, "Keep selected pad");
+    key(0, 41, 0);
+    expect(surface.repeaterSlot == 1, "Other releases do not cancel repeat");
+    key(0, 38, 0);
+    key(0, 43, 127);
+    key(0, 43, 0);
+    expect(surface.selectedClockDivision == 7 && surface.repeaterSlot == 1, "Resize without losing pad");
+    key(1, 47, 127);
+    expect(surface.repeaterSlot == 1 && repeater.state().sampler.slots[7].triggerCount == 1,
+           "Other pads play live without stealing the repeat");
+    repeater.handle(yaeltexCommand(CommandType::ClearSamplerSlot, 1));
+    expect(surface.repeaterSlot == 1, "Clearing source leaves the captured voice alone");
+    repeater.handle(yaeltexCommand(CommandType::ClearSamplerSlot, 7));
+    key(1, 47, 127);
+    expect(surface.repeaterSlot == 1, "Empty pad cannot replace repeat");
+    key(1, 40, 127);
+    key(0, 0, 0);
+    expect(surface.topFxParameters[0] == 0 && surface.selectedClockDivision == 7, "Vol zero is not Drop");
+    key(2, 0, 127);
+    expect(surface.selectedClockDivision == -1 && surface.repeaterSlot == -1, "Vol/Drop press exits playback");
+    key(1, 40, 127);
+    expect(repeater.state().sampler.slots[0].triggerCount == 2, "Live hits work before and after Drop");
+    key(0, 36, 127);
+    expect(surface.repeaterSlot == -1, "Next activation starts without the old sound");
+    key(1, 47, 127);
+    expect(surface.repeaterSlot == -1, "Empty pad cannot start repeat");
+    key(1, 43, 127);
+    expect(surface.repeaterSlot == 3, "After Drop a different sound can be latched");
+    expect(surface.topFxParameters[0] == 1.0F, "New copy must not inherit previous silence");
+    key(0, 0, 12);
+    key(1, 40, 127);
+    key(0, 38, 127);
+    expect(surface.topFxParameters[0] == 12.0F / 127 && surface.repeaterSlot == 3,
+           "Changing rate or playing live must retain adjusted repeat level");
+    key(2, 0, 127);
+    key(0, 36, 127);
+    key(1, 43, 127);
+    expect(surface.repeaterSlot == 3 && surface.topFxParameters[0] == 1.0F,
+           "Selecting the same pad again starts at unity too");
+    key(2, 0, 127);
+    key(0, 36, 0);
+    expect(surface.repeaterSlot == -1 && surface.selectedClockDivision == -1, "Release after Drop stays off");
+    const auto mouse = mapper.mapWidget({"top_grid_4", WidgetEventType::Press, 1.0F});
+    const auto gridUp = mapper.mapWidget({"top_grid_4", WidgetEventType::Press, 0.0F});
+    const auto drop = mapper.mapWidget({"top_vol_drop", WidgetEventType::Press, 1.0F});
+    expect(mouse && gridUp && drop && mouse->type == CommandType::SelectClockDivision
+           && gridUp->type == CommandType::ReleaseRepeater && drop->type == CommandType::DropRepeater,
+           "Virtual repeater edges and encoder click");
+    LiveLoopingEngine gate;
+    gate.handle(yaeltexCommand(CommandType::SetTrackVolume, 0, 0.3F));
+    gate.handle(yaeltexCommand(CommandType::ToggleTrackMute, 0));
+    auto edge = [&](int cc, int value) {
+        const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, cc, value});
+        if (cmd)
+            gate.handle(*cmd);
+    };
+    edge(48, 127);
+    edge(57, 127);
+    expect(!gate.state().loopers[0].tracks[0].isMuted() && gate.state().loopers[1].gateHeld,
+           "Gate opens muted track and independent bank");
+    gate.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    edge(48, 0);
+    const auto& original = gate.state().loopers[0].tracks[0];
+    expect(original.isMuted() && !original.inverted && original.volume == 0.0F
+           && !gate.state().loopers[1].tracks[0].isMuted(), "Release zeros original tape without polarity changes");
+    const auto up = mapper.mapWidget({"mute_14", WidgetEventType::Press, 0.0F});
+    if (up)
+        gate.handle(*up);
+    expect(gate.state().loopers[1].isMuted() && !gate.state().loopers[1].inverted, "GUI release closes looper");
+    edge(57, 127);
+    gate.handle(yaeltexCommand(CommandType::ReleaseAllGates));
+    expect(gate.state().loopers[1].isMuted(), "Disconnect closes held gates");
+    LiveLoopingEngine extra;
+    auto send = [&](int cc, int value) {
+        const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 0, cc, value});
+        if (cmd)
+            extra.handle(*cmd);
+    };
+    send(44, 127);
+    send(44, 0);
+    send(86, 127);
+    send(86, 0);
+    expect(extra.state().yaeltex.extraMute, "Extra latches on press");
+    extra.handle(yaeltexCommand(CommandType::SetTrackVolume, 1, 0.3F));
+    send(44, 127);
+    send(45, 127);
+    send(54, 127);
+    expect(extra.state().loopers[0].tracks[1].isMuted() && extra.state().loopers[2].isMuted(),
+           "Extra holds track and looper independently");
+    extra.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    send(44, 0);
+    send(45, 0);
+    expect(extra.state().loopers[0].tracks[0].volume == 1 && extra.state().loopers[0].tracks[1].volume == 1
+           && extra.state().loopers[2].isMuted(), "FL release sets both silent and attenuated tracks to maximum");
+    send(54, 0);
+    expect(!extra.state().loopers[2].isMuted(), "Looper release restores sound");
+    send(52, 127);
+    send(86, 127);
+    send(52, 0);
+    expect(!extra.state().yaeltex.extraMute && extra.state().loopers[0].isMuted(), "Normal mode ignores release");
+    send(52, 127);
+    send(52, 0);
+    expect(extra.state().loopers[0].volume == 1, "Normal press toggles back to maximum");
+    for (int mode = 0; mode < 2; ++mode) {
+        if (mode)
+            send(86, 127);
+        for (int i = 0; i < 4; ++i) {
+            send(48 + i, 127);
+            send(56 + i, 127);
+            expect(extra.state().loopers[1].tracks[i].volume == 1 && extra.state().loopers[i].volume == 1,
+                   "Inverse mute opens regardless of Extra");
+            send(48 + i, 0);
+            send(56 + i, 0);
+            expect(extra.state().loopers[1].tracks[i].volume == 0 && extra.state().loopers[i].volume == 0,
+                   "Inverse mute always closes on release");
+        }
+    }
+    const auto checkClear = [&](const std::string& id, int channel, int cc, CommandType type) {
+        bool clearLed = false;
+        for (const auto& widget : mapper.profile().widgets)
+            if (widget.id == id && widget.feedback)
+                clearLed = widget.feedback->midi.type == MidiMessageType::ControlChange
+                    && widget.feedback->midi.channel == channel && widget.feedback->midi.number == cc;
+        expect(clearLed, id + " requires matching LED feedback");
+        loop_rigger::control::ClearLooperGesture gesture;
+        const int values[] = {127, 0, 127, 0};
+        const int colours[] = {25, 13, 1, 24};
+        expect(gesture.led() == 24, id + " starts at FL idle");
+        for (int edge = 0; edge < 4; ++edge) {
+            const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, channel, cc, values[edge]});
+            expect(values[edge] ? cmd && cmd->type == type : !cmd,
+                   id + " releases must not dispatch a reset");
+            const bool erase = gesture.update(0, cmd.has_value(), edge * 50.0);
+            expect(erase == (edge == 2) && gesture.led() == colours[edge],
+                   id + " colour/erase mismatch at MIDI edge " + std::to_string(edge));
+        }
+    };
+    checkClear("bottom_extra_clear_l", 1, 39, CommandType::ResetLooper);
+    checkClear("reset_all", 0, 33, CommandType::ResetAll);
+    checkClear("reset_volume_pan", 0, 87, CommandType::ResetVolumePan);
+    LiveLoopingEngine fresh;
+    const auto record = mapper.mapWidget({"bottom_record", WidgetEventType::Press, 1.0F});
+    const auto hardware = mapper.mapMidi({MidiMessageType::ControlChange, 1, 36, 127});
+    expect(fresh.recordingTarget(-2) == -1 && fresh.recordingTarget(loop_rigger::core::kTracksPerLooper) == -1,
+           "Reject invalid indices without throwing");
+    if (record && hardware) {
+        expect(record->type == CommandType::StopResampling && hardware->type == CommandType::StopResampling,
+               "Bottom Record only selects ordinary recording");
+        fresh.handle(*record);
+        expect(fresh.state().loopers[0].tracks[0].state == TrackState::Empty && !fresh.state().transport.playing,
+               "Bottom Record must not start a take");
+        fresh.handle(yaeltexCommand(CommandType::StartResampleAllLoopers));
+        fresh.handle(*hardware);
+        expect(fresh.state().resampleMode == ResampleMode::Off, "Hardware Record cancels all-loopers mode");
+        fresh.handle(yaeltexCommand(CommandType::StartResampleSelectedLooper));
+        fresh.handle(*record);
+        expect(fresh.state().resampleMode == ResampleMode::Off, "GUI Record cancels local mode");
+        fresh.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+        fresh.handle(*hardware);
+        expect(fresh.state().loopers[0].tracks[0].state == TrackState::Recording, "Leave live recording running");
+    } else {
+        expect(false, "Both bottom Record bindings are required");
+    }
     LiveLoopingEngine mix;
     for (int i = 0; i < 4; ++i) {
         for (int cc : {16 + i, 24 + i}) {
@@ -398,6 +695,23 @@ void checkYaeltexButtons(const MidiMapper& mapper)
                 const loop_rigger::control::MidiEvent event{midi.type, midi.channel, midi.number, value};
                 expect(mapper.hasMidiBinding(event), "Unknown button: " + widget.id);
                 const auto cmd = mapper.mapMidi(event);
+                if (!value && (binding.command.type == CommandType::PressTrackGate || binding.command.type == CommandType::PressLooperGate)) {
+                    const auto release = binding.command.type == CommandType::PressTrackGate
+                        ? CommandType::ReleaseTrackGate : CommandType::ReleaseLooperGate;
+                    expect(cmd && cmd->type == release && cmd->index == binding.command.index, "Gate release: " + widget.id);
+                    continue;
+                }
+                if (!value && (binding.command.type == CommandType::ToggleTrackMute || binding.command.type == CommandType::ToggleLooperMute)) {
+                    const auto release = binding.command.type == CommandType::ToggleTrackMute
+                        ? CommandType::ReleaseTrackMute : CommandType::ReleaseLooperMute;
+                    expect(cmd && cmd->type == release && cmd->index == binding.command.index, "Mute release: " + widget.id);
+                    continue;
+                }
+                if (!value && binding.command.type == CommandType::SelectClockDivision) {
+                    expect(cmd && cmd->type == CommandType::ReleaseRepeater && cmd->index == binding.command.index,
+                           "Repeater release: " + widget.id);
+                    continue;
+                }
                 expect(cmd.has_value() == (alternating || value != 0), "Incorrect zero handling: " + widget.id);
                 if (cmd)
                     expect(cmd->type == binding.command.type && cmd->index == binding.command.index,
@@ -405,8 +719,7 @@ void checkYaeltexButtons(const MidiMapper& mapper)
             }
         }
     }
-    // Profile enrichment adds Extra/Clear L (CC 39) to the 113 JSON addresses.
-    expect(addresses.size() == 121, "Yaeltex button count: " + std::to_string(addresses.size()));
+    expect(addresses.size() == 126, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()
@@ -499,12 +812,12 @@ void testYaeltexMapping()
 
     const auto mappedInvertTrack = mapper.mapWidget({"mute_11", WidgetEventType::Press, 1.0F});
     expect(mappedInvertTrack.has_value(), "Yaeltex Inv T3 widget should map to a command");
-    expect(mappedInvertTrack->type == CommandType::ToggleTrackInvert, "Inv T3 should toggle track invert");
+    expect(mappedInvertTrack->type == CommandType::PressTrackGate, "Gate T3 opens track");
     expect(mappedInvertTrack->index == 2, "Inv T3 should map to zero-based track 3");
 
     const auto mappedInvertLooper = mapper.mapWidget({"mute_14", WidgetEventType::Press, 1.0F});
     expect(mappedInvertLooper.has_value(), "Yaeltex Inv L2 widget should map to a command");
-    expect(mappedInvertLooper->type == CommandType::ToggleLooperInvert, "Inv L2 should toggle looper invert");
+    expect(mappedInvertLooper->type == CommandType::PressLooperGate, "Gate L2 opens bank");
     expect(mappedInvertLooper->index == 1, "Inv L2 should map to zero-based looper 2");
 
     const auto mappedTopFx = mapper.mapMidi({MidiMessageType::ControlChange, 0, 1, 89});
@@ -536,7 +849,7 @@ void testYaeltexMapping()
 
     const auto mappedBottomRecord = mapper.mapWidget({"bottom_record", WidgetEventType::Press, 1.0F});
     expect(mappedBottomRecord.has_value(), "Yaeltex bottom record widget should map to a command");
-    expect(mappedBottomRecord->type == CommandType::ToggleTrackRecording, "bottom Record should toggle selected track recording");
+    expect(mappedBottomRecord->type == CommandType::StopResampling, "Bottom Record selects normal mode");
 
     const auto mappedBottomClear = mapper.mapWidget({"bottom_extra_clear_l", WidgetEventType::Press, 1.0F});
     expect(mappedBottomClear.has_value(), "Yaeltex bottom Extra/Clear L widget should map to a command");
@@ -1160,7 +1473,7 @@ void testJsonProfileLoading()
 
     const auto mappedMute = yaeltexMapper.mapMidi({MidiMessageType::ControlChange, 0, 58, 127});
     expect(mappedMute.has_value(), "JSON Yaeltex profile should map Inv L3");
-    expect(mappedMute->type == CommandType::ToggleLooperInvert, "JSON Inv L3 should toggle looper invert");
+    expect(mappedMute->type == CommandType::PressLooperGate, "JSON Gate L3 opens bank");
     expect(mappedMute->index == 2, "JSON Inv L3 should target zero-based looper 3");
 }
 
@@ -1316,8 +1629,47 @@ void testDevicePackageLoading()
 
 } // namespace
 
+void testClearLooper()
+{
+    loop_rigger::control::ClearLooperGesture clear;
+    expect(!clear.update(0, true, 0) && clear.led() == 25, "Arm without erasing");
+    expect(!clear.update(0, true, 10), "Duplicate press cannot confirm");
+    expect(!clear.update(0, false, 50) && clear.led() == 13, "Release waits for confirmation");
+    expect(clear.update(0, true, 999) && clear.led() == 1, "Second press at 999 ms clears");
+    expect(!clear.update(0, false, 1010) && clear.led() == 24, "Release restores FL idle colour");
+    clear.update(0, true, 1100);
+    clear.update(0, false, 1120);
+    expect(!clear.update(0, true, 2100), "At 1000 ms the first press has expired");
+    clear.update(0, false, 2110);
+    expect(!clear.update(1, true, 2120), "Confirmation cannot cross loopers");
+    clear.update(1, false, 3200);
+    expect(clear.led() == 24, "Long hold restores idle colour");
+    clear.update(1, true, 4000);
+    clear.update(1, false, 4010);
+    clear.expire(1, 4999);
+    expect(clear.led() == 13, "Keep waiting colour until the one-second deadline");
+    clear.expire(1, 5000);
+    expect(clear.led() == 24, "Timeout restores idle colour without a second press");
+
+    LiveLoopingEngine engine;
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 0, 0.3F));
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    engine.handle(yaeltexCommand(CommandType::SetLooperVolume, 1, 0.2F));
+    engine.handle(yaeltexCommand(CommandType::StartResampleAllLoopers));
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    engine.handle(yaeltexCommand(CommandType::ResetLooper));
+    const auto& state = engine.state();
+    expect(state.loopers[0].volume == 0.3F && state.loopers[0].tracks[0].state == TrackState::Playing
+           && !state.loopers[0].tracks[0].resampleSource, "Discard bounce without silencing other loopers");
+    expect(state.loopers[1].volume == 1 && state.loopers[1].tracks[0].state == TrackState::Empty
+           && state.transport.playing && state.resampleMode == ResampleMode::Off, "Reset only destination strip and tapes");
+}
+
 int main()
 {
+    testClearLooper();
     testInputControllerCommands();
     testYaeltexLooperCommands();
     testChangingLooperClosesRecording();

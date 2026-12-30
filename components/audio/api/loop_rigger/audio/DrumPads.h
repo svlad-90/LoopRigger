@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -33,27 +34,99 @@ public:
             sounds_[6][i] = gain * decay(12) * std::sin(6.28318530718 * (107*t + 1-decay(28)));
             sounds_[7][i] = gain * decay(16) * (.45*tone(540)+.35*tone(845)+.2*tone(1240));
         }
-        positions_.fill(sounds_[0].size());
+        // A second, band-limited copy reduces aliasing when reading up to twice as fast.
+        // Symmetric convolution here keeps the two attacks aligned without live latency.
+        for (std::size_t pad = 0; pad < sounds_.size(); ++pad) {
+            const auto& src = sounds_[pad];
+            auto& filtered = lowpass_[pad];
+            filtered.resize(src.size());
+            for (std::size_t i = 0; i < src.size(); ++i) {
+                float sum = 0;
+                for (int j = -16; j <= 16; ++j) {
+                    constexpr double pi = 3.141592653589793;
+                    const auto p = static_cast<int>(i) + j;
+                    if (p < 0 || p >= static_cast<int>(src.size()))
+                        continue;
+                    const auto sinc = j == 0 ? 0.5 : std::sin(pi * j * 0.5) / (pi * j);
+                    sum += src[p] * static_cast<float>(sinc * (0.5 + 0.5 * std::cos(pi * j / 16)));
+                }
+                filtered[i] = sum;
+            }
+        }
+        voices_.fill({});
+        smoothing_ = 1.0 - std::exp(-1.0 / (0.003 * rate));
+        playing_ = false;
     }
 
     void trigger(std::size_t pad) noexcept
     {
         if (pad < sounds_.size())
-            positions_[pad] = 0;
+            voices_[pad] = {pad, 0, 0};
     }
 
-    float next() noexcept
+    void triggerRepeat(std::size_t pad) noexcept
     {
-        float mix = 0;
-        for (std::size_t i = 0; i < sounds_.size(); ++i)
-            if (positions_[i] < sounds_[i].size())
-                mix += sounds_[i][positions_[i]++];
-        return mix;
+        // Share immutable sample data, never the live pad's playback cursors.
+        if (pad < sounds_.size() && (voices_[pad].source != pad || voices_[pad].position != 0))
+            voices_.back() = {pad, 0, 0};
+    }
+
+    void setPitch(float position, float mix) noexcept
+    {
+        targetRate_ = std::exp2(2.0 * std::clamp(position, 0.0F, 1.0F) - 1.0);
+        targetMix_ = std::clamp(mix, 0.0F, 1.0F);
+    }
+
+    float next(float repeatLevel = 1.0F) noexcept
+    {
+        const auto alpha = playing_ ? smoothing_ : 1.0;
+        rate_ += alpha * (targetRate_ - rate_);
+        mix_ += alpha * (targetMix_ - mix_);
+        float dry = 0, wet = 0;
+        playing_ = false;
+        for (auto& voice : voices_) {
+            const auto i = voice.source;
+            if (i >= sounds_.size())
+                continue;
+            const auto& sound = sounds_[i];
+            const auto level = &voice == &voices_.back() ? repeatLevel : 1.0F;
+            if (voice.position < sound.size()) {
+                dry += level * sound[voice.position++];
+                playing_ = true;
+            }
+            auto& cursor = voice.shifted;
+            if (cursor >= sound.size())
+                continue;
+            playing_ = true;
+            const auto n = static_cast<std::size_t>(cursor);
+            const auto fraction = static_cast<float>(cursor - n);
+            const auto read = [&](const auto& data) {
+                const auto nextValue = n + 1 < data.size() ? data[n + 1] : 0.0F;
+                return data[n] + fraction * (nextValue - data[n]);
+            };
+            const float raw = read(sound);
+            wet += level * (rate_ > 1.0 ? raw + static_cast<float>(rate_ - 1.0) * (read(lowpass_[i]) - raw) : raw);
+            cursor += rate_;
+        }
+        if (mix_ == 0.0 || dry == wet)
+            return dry;
+        if (mix_ == 1.0)
+            return wet;
+        return dry + static_cast<float>(mix_) * (wet - dry);
     }
 
 private:
-    std::array<std::vector<float>, 8> sounds_;
-    std::array<std::size_t, 8> positions_{};
+    static constexpr std::size_t padCount = 8;
+    struct Voice {
+        std::size_t source = padCount;
+        std::size_t position = 0;
+        double shifted = 0;
+    };
+    std::array<std::vector<float>, padCount> sounds_;
+    std::array<std::vector<float>, padCount> lowpass_;
+    std::array<Voice, padCount + 1> voices_{};
+    double smoothing_ = 1, rate_ = 1, targetRate_ = 1, mix_ = 1, targetMix_ = 1;
+    bool playing_ = false;
 };
 
 } // namespace loop_rigger::audio

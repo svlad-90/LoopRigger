@@ -33,6 +33,11 @@ constexpr float kMinTempoBpm = 80.0F;
 constexpr float kMaxTempoBpm = 180.0F;
 constexpr float kDefaultTempoBpm = 124.0F;
 
+inline constexpr float tempoPosition(float bpm) noexcept
+{
+    return (bpm - kMinTempoBpm) / (kMaxTempoBpm - kMinTempoBpm);
+}
+
 enum class TrackState {
     Empty,
     Recording,
@@ -75,19 +80,24 @@ struct InputControllerState {
 };
 
 struct TrackStateData {
+    bool gateHeld = false;
+    bool heldMute = false;
+    bool isMuted() const noexcept { return volume == 0.0F; }
     TrackState state = TrackState::Empty;
     double sampleLengthBars = 1;
     float volume = kNominalLoopVolume;
     float pan = 0.5F;
-    bool muted = false;
     bool inverted = false;
     bool selected = false;
+    bool resampleSource = false;
 };
 
 struct LooperState {
+    bool gateHeld = false;
+    bool heldMute = false;
+    bool isMuted() const noexcept { return volume == 0.0F; }
     float volume = kNominalLoopVolume;
     float pan = 0.5F;
-    bool muted = false;
     bool inverted = false;
     std::array<TrackStateData, kTracksPerLooper> tracks{};
 };
@@ -95,6 +105,7 @@ struct LooperState {
 struct TransportState {
     bool playing = false;
     int restartGeneration = 0;
+    unsigned alignmentGeneration = 0;
     float bpm = kDefaultTempoBpm;
 };
 
@@ -120,13 +131,22 @@ struct SamplerState {
     std::array<SamplerSlotState, kSamplerSlots> slots{};
 };
 
+constexpr int kSamplerPitch = 1;
+constexpr int kSamplerPitchMix = 3;
+constexpr int kSamplerVolume = 4;
+constexpr int kSamplerDistortion = 5;
+constexpr int kSamplerPan = 6;
+constexpr int kSamplerDistortionMix = 7;
 struct MasterState {
-    std::array<float, kMasterParameters> parameters{};
+    std::array<float, kMasterParameters> parameters{0, 0.5F, 0, 1.0F, 1.0F, 0, 0.5F, 0};
 };
 
 struct YaeltexSurfaceState {
+    bool extraMute = false;
     int selectedClockDivision = -1;
-    std::array<float, kTopFxParameters> topFxParameters{};
+    int repeaterSlot = -1;
+    unsigned repeatAnchorGeneration = 0;
+    std::array<float, kTopFxParameters> topFxParameters{1.0F};
     int selectedRemixerMode = 0;
     int selectedAnimationSlot = 0;
     int selectedPresetSlot = 0;

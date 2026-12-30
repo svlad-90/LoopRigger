@@ -60,9 +60,11 @@ public:
         int absoluteSample,
         StereoFrame input,
         float inputGain,
-        float monitoredInstrument = 0.0F) noexcept;
+        StereoFrame monitoredInstrument = {}) noexcept;
 
+    // Downbeat alignment moves the grid, never the running tape heads.
     double transportBeats(int sample, double sampleRate) const noexcept;
+    double playbackBeats(int sample, double sampleRate) const noexcept;
     RealtimeTelemetry telemetry(int transportSample) const noexcept;
 
 private:

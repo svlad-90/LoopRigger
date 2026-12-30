@@ -113,7 +113,7 @@ StereoFrame writeTapeSample(
     double speed,
     StereoFrame input,
     float inputGain,
-    float monitoredInstrument = 0.0F) noexcept
+    StereoFrame monitoredInstrument = {}) noexcept
 {
     if (tape.lengthSamples <= 0) {
         return {input.left * inputGain, input.right * inputGain};
@@ -124,8 +124,8 @@ StereoFrame writeTapeSample(
     const auto end = std::ceil(sourceSample + speed);
     for (auto i = std::ceil(sourceSample); i < end; ++i) {
         const auto position = static_cast<std::size_t>(tapePosition(tape, i));
-        tape.left[position] = clampSample(left + monitoredInstrument);
-        tape.right[position] = clampSample(right + monitoredInstrument);
+        tape.left[position] = clampSample(left + monitoredInstrument.left);
+        tape.right[position] = clampSample(right + monitoredInstrument.right);
         if (!tape.written[position]) {
             tape.written[position] = true;
             ++tape.recordedSamples;
@@ -173,6 +173,8 @@ struct LoopTapeEngine::Impl {
     double previousBlockBpm = 0;
     int anchor = 0;
     int generation = 0;
+    unsigned alignmentGeneration = 0;
+    double gridOrigin = 0;
     double bpm = 0;
 
     double position(int sample) const noexcept
@@ -267,6 +269,8 @@ void LoopTapeEngine::synchronize(
     if (state.restartGeneration != impl_->generation) {
         impl_->previousBlockBpm = 0;
         impl_->generation = state.restartGeneration;
+        impl_->alignmentGeneration = state.alignmentGeneration;
+        impl_->gridOrigin = 0;
         impl_->anchor = 0;
         impl_->weightedSamples = 0;
     } else if (impl_->bpm > 0 && state.bpm != impl_->bpm) {
@@ -277,6 +281,10 @@ void LoopTapeEngine::synchronize(
         impl_->anchor = context.currentTransportSample;
     }
     impl_->bpm = std::max(1.0F, state.bpm);
+    if (state.alignmentGeneration != impl_->alignmentGeneration) {
+        impl_->alignmentGeneration = state.alignmentGeneration;
+        impl_->gridOrigin = impl_->position(context.currentTransportSample);
+    }
     for (int looper = 0; looper < core::kLoopers; ++looper) {
         for (int track = 0; track < core::kTracksPerLooper; ++track) {
             const auto previous = impl_->previousStates[looper][track];
@@ -299,7 +307,7 @@ void LoopTapeEngine::synchronize(
                 } else if (!storage.acceptingRecording) {
                     storage.acceptingRecording = takePreparedTape(storage, trackState.sampleLengthBars);
                 }
-                if (startedRecording && !canReuseTape && storage.acceptingRecording) {
+                if (startedRecording && current == core::TrackState::Recording && !canReuseTape && storage.acceptingRecording) {
                     const auto historyBpm = impl_->anchor == context.currentTransportSample && impl_->previousBlockBpm > 0
                         ? impl_->previousBlockBpm : impl_->bpm;
                     seedRecordingFromHistory(storage, context,
@@ -327,7 +335,7 @@ StereoFrame LoopTapeEngine::processTrackSample(
     int absoluteSample,
     StereoFrame input,
     float inputGain,
-    float monitoredInstrument) noexcept
+    StereoFrame monitoredInstrument) noexcept
 {
     if (looperIndex < 0 || looperIndex >= core::kLoopers
         || trackIndex < 0 || trackIndex >= core::kTracksPerLooper) {
@@ -367,6 +375,11 @@ StereoFrame LoopTapeEngine::processTrackSample(
 }
 
 double LoopTapeEngine::transportBeats(int sample, double sampleRate) const noexcept
+{
+    return (impl_->position(sample) - impl_->gridOrigin) / (60.0 * std::max(1.0, sampleRate));
+}
+
+double LoopTapeEngine::playbackBeats(int sample, double sampleRate) const noexcept
 {
     return impl_->position(sample) / (60.0 * std::max(1.0, sampleRate));
 }

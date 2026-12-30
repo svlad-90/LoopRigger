@@ -76,6 +76,11 @@ def mappings() -> list[HardwareMapping]:
     digital("transport_start", "start_transport", 0, 32)
     digital("reset_all", "reset_all", 0, 33)
     digital("transport_stop", "stop_recording", 0, 35)
+    digital("length_extra", "toggle_extra_mute", 0, 86)
+    digital("reset_volume_pan", "reset_volume_pan", 0, 87)
+    digital("bottom_record", "stop_resampling", 1, 36)
+    digital("resample_selected", "start_resample_selected_looper", 1, 37)
+    digital("resample_all", "start_resample_all_loopers", 1, 38)
 
     for index in range(4):
         digital(f"looper_{index + 1}", "select_looper", 0, 60 + index)
@@ -103,8 +108,8 @@ def mappings() -> list[HardwareMapping]:
     for offset in range(4):
         digital(f"mute_{offset + 1}", "toggle_track_mute", 0, 44 + offset)
         digital(f"mute_{offset + 5}", "toggle_looper_mute", 0, 52 + offset)
-        digital(f"mute_{offset + 9}", "toggle_track_invert", 0, 48 + offset)
-        digital(f"mute_{offset + 13}", "toggle_looper_invert", 0, 56 + offset)
+        digital(f"mute_{offset + 9}", "press_track_gate", 0, 48 + offset)
+        digital(f"mute_{offset + 13}", "press_looper_gate", 0, 56 + offset)
 
     routing = (
         ("routing_mic", 64),
@@ -124,6 +129,8 @@ def mappings() -> list[HardwareMapping]:
     for bank in range(5):
         digital(f"center_fx_bank_{bank + 1}", "select_center_fx_bank", 0, 93 + bank if bank < 3 else 101 + bank - 3)
 
+    encoder("master_tempo", "align_transport", 8, "switch_config")
+    encoder("top_vol_drop", "drop_repeater", 0, "switch_config")
     for offset, widget_id in enumerate(("top_vol_drop", "top_reverb", "top_transpose", "top_phaser")):
         encoder(widget_id, "set_top_fx_parameter", offset)
     for offset, widget_id in enumerate(("center_fx_dry_wet", "center_fx_lfo1_speed", "center_fx_lfo2_speed", "center_fx_drop")):
@@ -140,7 +147,9 @@ def mappings() -> list[HardwareMapping]:
         ("master_distortion_dry_wet", 15),
     )
     for widget_id, cc in master:
-        encoder(widget_id, "set_master_parameter", cc)
+        encoder(widget_id, "set_tempo" if widget_id == "master_tempo" else "set_master_parameter", cc)
+        if cc in (10, 11, 12, 13, 14, 15):
+            encoder(widget_id, "set_master_parameter", cc, "switch_config")
 
     analog("center_fx_joystick_1", "set_center_fx_joystick", 32)
     analog("center_fx_joystick_2", "set_center_fx_joystick", 34)
@@ -230,6 +239,9 @@ def profile_bindings(profile: dict[str, Any]) -> dict[tuple[str, str], list[dict
 
 def binding_for(mapping: HardwareMapping, bindings: dict[tuple[str, str], list[dict[str, Any]]]) -> dict[str, Any] | None:
     candidates = bindings.get((mapping.widget_id, mapping.command_type), [])
+    if len(candidates) > 1 and mapping.kind == "encoder":
+        event = "change" if mapping.config_key == "rotary_config" else "press"
+        candidates = [b for b in candidates if b.get("widgetEventType", "press") == event]
     if not candidates:
         return None
     return candidates[0]

@@ -146,6 +146,7 @@ add_library(livelooping_audio
     components/audio/src/HostGraphRuntime.cpp
     components/audio/src/HostGraphSpec.cpp
     components/audio/src/LoopTapeEngine.cpp
+    components/audio/src/SamplerDistortion.cpp
     components/audio/src/OfflineProcessing.cpp
     components/audio/src/RealtimeStateQueue.cpp
     components/audio/src/RealtimeTelemetry.cpp

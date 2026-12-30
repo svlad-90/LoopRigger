@@ -14,6 +14,8 @@ public:
     const EngineState& state() const;
     void handle(const ControllerCommand& command);
     void completeTrackRecording(int looperIndex, int trackIndex);
+    // Bottom Record (-1) targets T1 normally, or the active/free tape when resampling.
+    int recordingTarget(int requested) const noexcept;
     std::string renderTextSnapshot() const;
 
 private:
@@ -24,6 +26,7 @@ private:
     void resetAll();
     void resetLooper(int looperIndex);
     void stopOtherRecordings(int looperIndex, int trackIndex);
+    void finishResample(int looperIndex, int trackIndex);
 };
 
 std::string toString(ControllerId controller);

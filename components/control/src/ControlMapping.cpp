@@ -206,6 +206,25 @@ bool MidiMapper::hasMidiBinding(const MidiEvent& event) const noexcept
     });
 }
 
+static std::optional<core::ControllerCommand> buttonRelease(core::ControllerCommand command)
+{
+    if (command.type == CommandType::SelectClockDivision) {
+        command.type = CommandType::ReleaseRepeater;
+        return command;
+    }
+    if (command.type == CommandType::ToggleTrackMute)
+        command.type = CommandType::ReleaseTrackMute;
+    else if (command.type == CommandType::ToggleLooperMute)
+        command.type = CommandType::ReleaseLooperMute;
+    else if (command.type == CommandType::PressTrackGate)
+        command.type = CommandType::ReleaseTrackGate;
+    else if (command.type == CommandType::PressLooperGate)
+        command.type = CommandType::ReleaseLooperGate;
+    else
+        return std::nullopt;
+    return command;
+}
+
 std::optional<core::ControllerCommand> MidiMapper::mapMidi(const MidiEvent& event) const
 {
     for (const auto& binding : profile_.bindings) {
@@ -217,13 +236,15 @@ std::optional<core::ControllerCommand> MidiMapper::mapMidi(const MidiEvent& even
             continue;
         }
         if (binding.triggerOnNonZero && event.value == 0) {
-            return std::nullopt;
+            return buttonRelease(binding.command);
         }
 
         auto command = binding.command;
         if (binding.useEventValue) {
             // MIDI pan has a dedicated centre at 64 and asymmetric ranges.
-            if (command.type == CommandType::SetTrackPan || command.type == CommandType::SetLooperPan) {
+            if (command.type == CommandType::SetTrackPan || command.type == CommandType::SetLooperPan
+                || (command.type == CommandType::SetMasterParameter
+                    && (command.index == core::kSamplerPan || command.index == core::kSamplerPitch))) {
                 const auto value = std::clamp(event.value, 0, 127);
                 command.value = value <= 64 ? value / 128.0F : 0.5F + (value - 64) / 126.0F;
             } else {
@@ -242,7 +263,7 @@ std::optional<core::ControllerCommand> MidiMapper::mapWidget(const WidgetEvent& 
             continue;
         }
         if (binding.triggerOnNonZero && event.value == 0.0F) {
-            return std::nullopt;
+            return buttonRelease(binding.command);
         }
 
         auto command = binding.command;
@@ -410,6 +431,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
         profile.bindings.push_back(midiBinding(id, MidiMessageType::ControlChange, 0, 80 + i, CommandType::SelectFractionalLength, i));
     }
     profile.widgets.push_back(button("length_extra", "Extra", "sample_length", 1, 6));
+    profile.bindings.push_back(midiBinding("length_extra", MidiMessageType::ControlChange, 0, 86, CommandType::ToggleExtraMute));
     const char* clockDivisionLabels[] = {"4", "2", "1", "1/2", "1/4", "1/8", "1/16", "1/32"};
     for (int i = 0; i < 8; ++i) {
         profile.widgets.push_back(button("top_grid_" + std::to_string(i + 1), clockDivisionLabels[i], "clock_division", i / 4, i % 4));
@@ -428,9 +450,9 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
         const auto isLooperTarget = local >= 4;
         const auto index = local % 4;
         const auto widgetId = "mute_" + std::to_string(i + 1);
-        const auto label = std::string(isInvert ? "Inv " : "Mute ") + (isLooperTarget ? "L" : "T") + std::to_string(index + 1);
+        const auto label = std::string(isInvert ? "Invert Mute " : "Mute ") + (isLooperTarget ? "L" : "T") + std::to_string(index + 1);
         const auto commandType = isInvert
-            ? (isLooperTarget ? CommandType::ToggleLooperInvert : CommandType::ToggleTrackInvert)
+            ? (isLooperTarget ? CommandType::PressLooperGate : CommandType::PressTrackGate)
             : (isLooperTarget ? CommandType::ToggleLooperMute : CommandType::ToggleTrackMute);
         profile.widgets.push_back(button(widgetId, label, "mute_invert", i / 8, local));
         const auto midiNumber = isInvert
@@ -528,8 +550,8 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     profile.widgets.push_back(button("transport_stop", "Stop Rec", "session", 0, 3));
     profile.bindings.push_back(midiBinding("transport_stop", MidiMessageType::ControlChange, 0, 35, CommandType::StopRecording));
 
-    profile.widgets.push_back(button("restart_all_loopers", "Restart", "sample_length", 1, 7));
-    profile.bindings.push_back(widgetBinding("restart_all_loopers", CommandType::RestartAllLoopers));
+    profile.widgets.push_back(button("reset_volume_pan", "Reset Vol/Pan", "sample_length", 1, 7));
+    profile.bindings.push_back(midiBinding("reset_volume_pan", MidiMessageType::ControlChange, 0, 87, CommandType::ResetVolumePan));
 
     const char* routingSourceIds[] = {
         "routing_mic",
@@ -605,6 +627,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     }
 
     const char* topFxParameterIds[] = {"top_vol_drop", "top_reverb", "top_transpose", "top_phaser"};
+    profile.bindings.push_back(midiBinding("top_vol_drop", MidiMessageType::ControlChange, 2, 0, CommandType::DropRepeater));
     const char* topFxParameterLabels[] = {"Vol/Drop", "Reverb", "Transpose", "Phaser"};
     for (int parameter = 0; parameter < 4; ++parameter) {
         profile.widgets.push_back(knob(topFxParameterIds[parameter], topFxParameterLabels[parameter], "top_fx_parameter", 0, parameter));
@@ -617,6 +640,8 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             parameter,
             InputTarget::Mic,
             true));
+        if (parameter == 0)
+            profile.bindings.back().triggerOnNonZero = false;
     }
 
     for (int joystick = 0; joystick < 2; ++joystick) {
@@ -728,11 +753,12 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     }
 
     profile.widgets.push_back(button("bottom_record", "Record", "bottom_record", 0, 0));
-    profile.bindings.push_back(widgetBinding("bottom_record", CommandType::ToggleTrackRecording, 0));
+    profile.bindings.push_back(widgetBinding("bottom_record", CommandType::StopResampling));
 
     profile.widgets.push_back(button("bottom_extra_clear_l", "Extra/Clear L", "bottom_extra_clear", 0, 0));
     profile.bindings.push_back(widgetBinding("bottom_extra_clear_l", CommandType::ResetLooper));
 
+    profile.bindings.push_back(midiBinding("master_tempo", MidiMessageType::ControlChange, 2, 8, CommandType::AlignTransport));
     const char* masterParameterIds[] = {
         "master_tempo",
         "master_pitch_shift",
@@ -766,6 +792,17 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             parameter,
             InputTarget::Mic,
             true));
+        if (commandType == CommandType::SetTempo)
+            profile.bindings.back().triggerOnNonZero = false;
+        if (parameter == core::kSamplerPitch || parameter == core::kSamplerPitchMix
+            || parameter == core::kSamplerVolume || parameter == core::kSamplerPan
+            || parameter == core::kSamplerDistortion || parameter == core::kSamplerDistortionMix) {
+            profile.bindings.back().triggerOnNonZero = false;
+            auto reset = midiBinding(masterParameterIds[parameter], MidiMessageType::ControlChange,
+                2, masterParameterMidiNumbers[parameter], commandType, parameter);
+            reset.command.value = core::MasterState{}.parameters[parameter];
+            profile.bindings.push_back(reset);
+        }
     }
 
     for (int slot = 0; slot < 8; ++slot) {
@@ -819,6 +856,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
 
     setFeedbackRange(profile, "looper_", 4, 0, 60, FeedbackRole::Looper, playingPalette);
     setFeedbackRange(profile, "fraction_", 6, 0, 80, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "length_extra", 0, 86, FeedbackRole::Selection, momentaryPalette);
     const int sampleLengths[] = {1, 2, 4, 8, 16, 32, 64, 128};
     for (int index = 0; index < 8; ++index) {
         setFeedback(profile, "sample_length_" + std::to_string(sampleLengths[index]), 0, 72 + index, FeedbackRole::Selection, selectedPalette);
@@ -828,9 +866,14 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
     setFeedbackRange(profile, "record_t", 4, 1, 8, FeedbackRole::TrackRecord, redPalette);
     setFeedbackRange(profile, "clear_t", 4, 1, 12, FeedbackRole::Momentary, redPalette);
     setFeedbackRange(profile, "select_t", 4, 1, 16, FeedbackRole::Selection, selectedPalette);
-    setFeedback(profile, "bottom_record", 1, 8, FeedbackRole::TrackRecord, redPalette);
-    setFeedback(profile, "bottom_extra_clear_l", 1, 39, FeedbackRole::Momentary, redPalette);
+    addMidiBindingIfMissing(profile, "bottom_record", 1, 36, CommandType::StopResampling);
+    addMidiBindingIfMissing(profile, "resample_selected", 1, 37, CommandType::StartResampleSelectedLooper);
+    addMidiBindingIfMissing(profile, "resample_all", 1, 38, CommandType::StartResampleAllLoopers);
+    setFeedback(profile, "bottom_record", 1, 36, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "resample_selected", 1, 37, FeedbackRole::Selection, selectedPalette);
+    setFeedback(profile, "resample_all", 1, 38, FeedbackRole::Selection, selectedPalette);
     addMidiBindingIfMissing(profile, "bottom_extra_clear_l", 1, 39, CommandType::ResetLooper);
+    setFeedback(profile, "bottom_extra_clear_l", 1, 39, FeedbackRole::Momentary, redPalette);
 
     for (int index = 0; index < 4; ++index) {
         setFeedback(profile, "mute_" + std::to_string(index + 1), 0, 44 + index, FeedbackRole::Mute, redPalette);
@@ -842,7 +885,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
     setFeedback(profile, "reset_all", 0, 33, FeedbackRole::Momentary, redPalette);
     setFeedback(profile, "transport_start", 0, 32, FeedbackRole::Momentary, redPalette);
     setFeedback(profile, "transport_stop", 0, 35, FeedbackRole::Momentary, redPalette);
-    setFeedback(profile, "restart_all_loopers", 2, 8, FeedbackRole::Momentary, momentaryPalette);
+    setFeedback(profile, "reset_volume_pan", 0, 87, FeedbackRole::Momentary, momentaryPalette);
 
     setFeedbackList(profile, {"routing_mic", "routing_synth", "routing_looper_all"}, 0, 64, FeedbackRole::Selection, selectedPalette);
     setFeedback(profile, "routing_looper", 0, 68, FeedbackRole::Selection, selectedPalette);

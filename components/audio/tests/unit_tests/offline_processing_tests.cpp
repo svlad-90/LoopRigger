@@ -153,7 +153,7 @@ void testAudioHostSyncsAllLoopersFromEngine()
     for (auto& looper : engineState.loopers) {
         looper.volume = 0.25F;
     }
-    engineState.loopers[1].muted = true;
+    engineState.loopers[1].volume = 0.0F;
 
     loop_rigger::audio::AudioHost host;
     host.prepare({48000.0, 4, 2});
@@ -619,6 +619,37 @@ int main()
         for (int i = 0; i < 28800; ++i)
             peak = std::max(peak, std::abs(pads.next()));
         expect(peak > 0.01F && pads.next() == 0, "Each pad should sound once then stop");
+    }
+    loop_rigger::audio::DrumPads shifted, blend;
+    shifted.prepare(48000);
+    blend.prepare(48000);
+    for (const auto position : {0.0F, 0.5F, 1.0F}) {
+        pads.setPitch(position, 0);
+        shifted.setPitch(position, 1);
+        blend.setPitch(position, 0.5F);
+        pads.trigger(5);
+        shifted.trigger(5);
+        blend.trigger(5);
+        float original[512]{};
+        float wet[512]{};
+        for (int i = 0; i < 512; ++i) {
+            original[i] = pads.next();
+            wet[i] = shifted.next();
+            expect(std::abs(blend.next() - 0.5F * (original[i] + wet[i])) < 0.00001F, "Pitch blend follows dry/wet");
+        }
+        for (int i = 0; i < 256; ++i) {
+            if (position == 0)
+                expect(wet[2 * i] == original[i], "Down octave reads at half speed");
+            else if (position == 0.5F)
+                expect(wet[i] == original[i], "Pitch centre is transparent");
+            else
+                expect(std::abs(wet[i] - original[2 * i]) < 0.005F, "Up octave reads at double speed");
+        }
+        for (int i = 512; i <= 57600; ++i) {
+            pads.next();
+            shifted.next();
+            blend.next();
+        }
     }
     testMagnitudes();
     testOfflineSmokeProcessesBlocks();

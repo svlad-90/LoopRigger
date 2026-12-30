@@ -147,6 +147,8 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "select_fractional_length") {
         return core::CommandType::SelectFractionalLength;
     }
+    if (value == "drop_repeater")
+        return core::CommandType::DropRepeater;
     if (value == "select_clock_division") {
         return core::CommandType::SelectClockDivision;
     }
@@ -165,12 +167,18 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "clear_track") {
         return core::CommandType::ClearTrack;
     }
+    if (value == "toggle_extra_mute")
+        return core::CommandType::ToggleExtraMute;
     if (value == "toggle_track_mute") {
         return core::CommandType::ToggleTrackMute;
     }
     if (value == "toggle_looper_mute") {
         return core::CommandType::ToggleLooperMute;
     }
+    if (value == "press_track_gate")
+        return core::CommandType::PressTrackGate;
+    if (value == "press_looper_gate")
+        return core::CommandType::PressLooperGate;
     if (value == "toggle_track_invert") {
         return core::CommandType::ToggleTrackInvert;
     }
@@ -216,6 +224,10 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "stop_transport") {
         return core::CommandType::StopTransport;
     }
+    if (value == "reset_volume_pan")
+        return core::CommandType::ResetVolumePan;
+    if (value == "align_transport")
+        return core::CommandType::AlignTransport;
     if (value == "restart_all_loopers") {
         return core::CommandType::RestartAllLoopers;
     }

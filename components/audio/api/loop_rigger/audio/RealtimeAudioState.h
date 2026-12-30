@@ -14,6 +14,7 @@ struct TrackAudioState {
     float pan = 0.5F;
     bool muted = false;
     bool inverted = false;
+    bool resampleSource = false;
 };
 
 struct LooperAudioState {
@@ -44,12 +45,42 @@ inline StereoFrame balanceTrack(StereoFrame frame, float pan) noexcept
     return frame;
 }
 
+// Local takes pass through their original looper strip again on playback.
+inline StereoFrame resampleFrame(core::ResampleMode mode, const TrackAudioState& track,
+                                 StereoFrame tape, StereoFrame monitor) noexcept
+{
+    if (!track.resampleSource || track.state != core::TrackState::Playing || track.muted)
+        return {};
+    if (mode == core::ResampleMode::AllLoopers)
+        return monitor;
+    if (mode != core::ResampleMode::SelectedLooper)
+        return {};
+    const auto gain = track.inverted ? -track.volume : track.volume;
+    return balanceTrack({tape.left * gain, tape.right * gain}, track.pan);
+}
+
 struct RealtimeAudioState {
+    int repeaterDivision = -1;
+    int repeaterSlot = -1;
+    unsigned repeatAnchorGeneration = 0;
+    float repeaterGain = 1.0F;
+    float samplerVolume = 1.0F;
+    float samplerPitch = 0.5F;
+    float samplerPitchMix = 1.0F;
+    float samplerPan = 0.5F;
+    float samplerDrive = 0.0F;
+    float samplerMix = 0.0F;
+    StereoFrame mixPad(float sample) const noexcept
+    {
+        const auto level = sample * samplerVolume;
+        return balanceTrack({level, level}, samplerPan);
+    }
     float micVolume = 0.8F;
     std::array<LooperAudioState, core::kLoopers> loopers{};
     std::array<SamplerSlotAudioState, core::kSamplerSlots> samplerSlots{};
     bool transportPlaying = false;
     int restartGeneration = 0;
+    unsigned alignmentGeneration = 0;
     float bpm = core::kDefaultTempoBpm;
     core::ResampleMode resampleMode = core::ResampleMode::Off;
 };

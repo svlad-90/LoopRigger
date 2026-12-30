@@ -292,8 +292,8 @@
       "column": 3
     },
     {
-      "id": "restart_all_loopers",
-      "label": "Restart",
+      "id": "reset_volume_pan",
+      "label": "Reset Vol/Pan",
       "type": "button",
       "group": "sample_length",
       "row": 1,
@@ -1369,7 +1369,7 @@
     },
     {
       "id": "mute_9",
-      "label": "Inv T1",
+      "label": "Invert Mute T1",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1377,7 +1377,7 @@
     },
     {
       "id": "mute_10",
-      "label": "Inv T2",
+      "label": "Invert Mute T2",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1385,7 +1385,7 @@
     },
     {
       "id": "mute_11",
-      "label": "Inv T3",
+      "label": "Invert Mute T3",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1393,7 +1393,7 @@
     },
     {
       "id": "mute_12",
-      "label": "Inv T4",
+      "label": "Invert Mute T4",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1401,7 +1401,7 @@
     },
     {
       "id": "mute_13",
-      "label": "Inv L1",
+      "label": "Invert Mute L1",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1409,7 +1409,7 @@
     },
     {
       "id": "mute_14",
-      "label": "Inv L2",
+      "label": "Invert Mute L2",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1417,7 +1417,7 @@
     },
     {
       "id": "mute_15",
-      "label": "Inv L3",
+      "label": "Invert Mute L3",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1425,7 +1425,7 @@
     },
     {
       "id": "mute_16",
-      "label": "Inv L4",
+      "label": "Invert Mute L4",
       "type": "button",
       "group": "mute_invert",
       "row": 1,
@@ -1889,12 +1889,14 @@
     },
     {
       "widgetId": "resample_selected",
+      "midi": { "type": "control_change", "channel": 1, "number": 37 },
       "command": {
         "type": "start_resample_selected_looper"
       }
     },
     {
       "widgetId": "resample_all",
+      "midi": { "type": "control_change", "channel": 1, "number": 38 },
       "command": {
         "type": "start_resample_all_loopers"
       }
@@ -1933,9 +1935,10 @@
       }
     },
     {
-      "widgetId": "restart_all_loopers",
+      "widgetId": "reset_volume_pan",
+      "midi": { "type": "control_change", "channel": 0, "number": 87 },
       "command": {
-        "type": "restart_all_loopers"
+        "type": "reset_volume_pan"
       }
     },
     {
@@ -2371,6 +2374,13 @@
     },
     {
       "widgetId": "master_tempo",
+      "widgetEventType": "press",
+      "command": { "type": "align_transport" },
+      "midi": { "type": "control_change", "channel": 2, "number": 8 }
+    },
+    {
+      "widgetId": "master_tempo",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_tempo",
@@ -2385,6 +2395,13 @@
     },
     {
       "widgetId": "master_pitch_shift",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 1, "value": 0.5 },
+      "midi": { "type": "control_change", "channel": 2, "number": 12 }
+    },
+    {
+      "widgetId": "master_pitch_shift",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2413,6 +2430,13 @@
     },
     {
       "widgetId": "master_pitch_dry_wet",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 3, "value": 1.0 },
+      "midi": { "type": "control_change", "channel": 2, "number": 13 }
+    },
+    {
+      "widgetId": "master_pitch_dry_wet",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2427,6 +2451,13 @@
     },
     {
       "widgetId": "master_output_volume",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 4, "value": 1 },
+      "midi": { "type": "control_change", "channel": 2, "number": 10 }
+    },
+    {
+      "widgetId": "master_output_volume",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2441,6 +2472,13 @@
     },
     {
       "widgetId": "master_distortion",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 5, "value": 0 },
+      "midi": { "type": "control_change", "channel": 2, "number": 14 }
+    },
+    {
+      "widgetId": "master_distortion",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2455,6 +2493,13 @@
     },
     {
       "widgetId": "master_pan",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 6, "value": 0.5 },
+      "midi": { "type": "control_change", "channel": 2, "number": 11 }
+    },
+    {
+      "widgetId": "master_pan",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2469,6 +2514,13 @@
     },
     {
       "widgetId": "master_distortion_dry_wet",
+      "widgetEventType": "press",
+      "command": { "type": "set_master_parameter", "index": 7, "value": 0 },
+      "midi": { "type": "control_change", "channel": 2, "number": 15 }
+    },
+    {
+      "widgetId": "master_distortion_dry_wet",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "command": {
         "type": "set_master_parameter",
@@ -2847,6 +2899,13 @@
     },
     {
       "widgetId": "top_vol_drop",
+      "widgetEventType": "press",
+      "command": { "type": "drop_repeater" },
+      "midi": { "type": "control_change", "channel": 2, "number": 0 }
+    },
+    {
+      "widgetId": "top_vol_drop",
+      "triggerOnNonZero": false,
       "widgetEventType": "change",
       "useEventValue": true,
       "command": {
@@ -3454,10 +3513,15 @@
       }
     },
     {
+      "widgetId": "length_extra",
+      "midi": { "type": "control_change", "channel": 0, "number": 86 },
+      "command": { "type": "toggle_extra_mute" }
+    },
+    {
       "widgetId": "bottom_record",
+      "midi": { "type": "control_change", "channel": 1, "number": 36 },
       "command": {
-        "type": "toggle_track_recording",
-        "index": 0
+        "type": "stop_resampling"
       }
     },
     {
@@ -3566,7 +3630,7 @@
     {
       "widgetId": "mute_9",
       "command": {
-        "type": "toggle_track_invert",
+        "type": "press_track_gate",
         "index": 0
       },
       "midi": {
@@ -3578,7 +3642,7 @@
     {
       "widgetId": "mute_10",
       "command": {
-        "type": "toggle_track_invert",
+        "type": "press_track_gate",
         "index": 1
       },
       "midi": {
@@ -3590,7 +3654,7 @@
     {
       "widgetId": "mute_11",
       "command": {
-        "type": "toggle_track_invert",
+        "type": "press_track_gate",
         "index": 2
       },
       "midi": {
@@ -3602,7 +3666,7 @@
     {
       "widgetId": "mute_12",
       "command": {
-        "type": "toggle_track_invert",
+        "type": "press_track_gate",
         "index": 3
       },
       "midi": {
@@ -3614,7 +3678,7 @@
     {
       "widgetId": "mute_13",
       "command": {
-        "type": "toggle_looper_invert",
+        "type": "press_looper_gate",
         "index": 0
       },
       "midi": {
@@ -3626,7 +3690,7 @@
     {
       "widgetId": "mute_14",
       "command": {
-        "type": "toggle_looper_invert",
+        "type": "press_looper_gate",
         "index": 1
       },
       "midi": {
@@ -3638,7 +3702,7 @@
     {
       "widgetId": "mute_15",
       "command": {
-        "type": "toggle_looper_invert",
+        "type": "press_looper_gate",
         "index": 2
       },
       "midi": {
@@ -3650,7 +3714,7 @@
     {
       "widgetId": "mute_16",
       "command": {
-        "type": "toggle_looper_invert",
+        "type": "press_looper_gate",
         "index": 3
       },
       "midi": {

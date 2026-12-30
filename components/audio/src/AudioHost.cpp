@@ -153,7 +153,7 @@ void AudioHost::syncFromEngine(const core::EngineState& engineState)
     addRoute({HostBus::CenterFx, targetBus(engineState.routing.target), 1.0F});
 
     for (int looper = 0; looper < core::kLoopers; ++looper) {
-        setBusGain(busForLooper(looper), engineState.loopers[looper].muted ? 0.0F : engineState.loopers[looper].volume);
+        setBusGain(busForLooper(looper), engineState.loopers[looper].volume);
     }
     setBusGain(HostBus::Mic, engineState.mic.volume);
     setBusGain(HostBus::Synth, engineState.synth.volume);

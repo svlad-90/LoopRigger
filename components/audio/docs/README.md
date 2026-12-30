@@ -46,3 +46,16 @@ values drive only targeted Record-button repaints.
 
 JUCE/VST adapters should convert their native buffers at the boundary and keep
 plugin-specific logic outside this component.
+## Tape resampling
+
+Arm Resample L after Select T, or Resample all for every playing bank.
+With no selection L takes the current bank. Record chooses the first free tape;
+Record T chooses an explicit empty tape. Repeat Record or use Stop Rec to finish.
+Use the next recording length and shared tape phase; writing continues across wraps.
+
+The local tap prints track level, balance and polarity before the bank strip.
+All uses the monitored tape sum before host inserts and master, without live
+inputs, pads or the destination. Dynamic ducking on the destination still applies.
+Unlike the historical FL scripts (looper_mux before b86f826), other banks
+are faded to zero instead of deleted. Restore their faders to recover playback.
+Local sources and sources in the destination bank retain tapes at zero gain.

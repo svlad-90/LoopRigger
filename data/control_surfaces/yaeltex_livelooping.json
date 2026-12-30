@@ -283,12 +283,12 @@
       "group": "clock_division"
     },
     {
-      "id": "restart_all_loopers",
+      "id": "reset_volume_pan",
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Restart",
-      "widgetId": "restart_all_loopers",
+      "label": "Reset Vol/Pan",
+      "widgetId": "reset_volume_pan",
       "group": "sample_length",
       "bounds": {
         "x": 451,
@@ -482,7 +482,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv T1",
+      "label": "Inv Mute T1",
       "bounds": {
         "x": 112,
         "y": 272,
@@ -497,7 +497,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv T2",
+      "label": "Inv Mute T2",
       "bounds": {
         "x": 212,
         "y": 272,
@@ -512,7 +512,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv T3",
+      "label": "Inv Mute T3",
       "bounds": {
         "x": 312,
         "y": 272,
@@ -527,7 +527,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv T4",
+      "label": "Inv Mute T4",
       "bounds": {
         "x": 412,
         "y": 272,
@@ -542,7 +542,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv L1",
+      "label": "Inv Mute L1",
       "bounds": {
         "x": 564,
         "y": 272,
@@ -557,7 +557,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv L2",
+      "label": "Inv Mute L2",
       "bounds": {
         "x": 668,
         "y": 272,
@@ -572,7 +572,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv L3",
+      "label": "Inv Mute L3",
       "bounds": {
         "x": 772,
         "y": 272,
@@ -587,7 +587,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "Inv L4",
+      "label": "Inv Mute L4",
       "bounds": {
         "x": 876,
         "y": 272,

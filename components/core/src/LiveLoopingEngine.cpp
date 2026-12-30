@@ -88,8 +88,19 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent(toString(command.inputTarget) + " FX parameter " + std::to_string(parameter + 1) + ": " + std::to_string(input.fxParameters[parameter]));
         break;
     }
-    case CommandType::SelectClockDivision:
-        state_.yaeltex.selectedClockDivision = clampIndex(command.index, kClockDivisions);
+    case CommandType::SelectClockDivision: {
+        auto& surface = state_.yaeltex;
+        const auto key = clampIndex(command.index, kClockDivisions);
+        surface.selectedClockDivision = key;
+        state_.transport.playing = true;
+        break;
+    }
+    case CommandType::ReleaseRepeater:
+        // Grid keys latch; lifting the finger does not stop the scheduled pad.
+        break;
+    case CommandType::DropRepeater:
+        state_.yaeltex.selectedClockDivision = -1;
+        state_.yaeltex.repeaterSlot = -1;
         break;
     case CommandType::SelectFractionalLength:
         if (recordingBarsForGrid(command.index) == 0.0)
@@ -104,11 +115,9 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::SelectLooper: {
         const auto looperIndex = clampIndex(command.index, kLoopers);
         if (state_.selectedLooper != looperIndex) {
-            for (auto& track : state_.loopers[state_.selectedLooper].tracks) {
-                if (track.state == TrackState::Recording || track.state == TrackState::Resampling) {
-                    track.state = TrackState::Playing;
-                }
-            }
+            stopOtherRecordings(-1, -1);
+            for (auto& track : state_.loopers[state_.selectedLooper].tracks)
+                track.selected = false;
         }
         state_.selectedLooper = looperIndex;
         appendEvent("looper selected: " + std::to_string(state_.selectedLooper + 1));
@@ -120,15 +129,32 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     }
     case CommandType::ToggleTrackRecording: {
-        const auto trackIndex = clampIndex(command.index, kTracksPerLooper);
+        const auto trackIndex = recordingTarget(command.index);
+        if (trackIndex < 0) {
+            appendEvent("resample requires an empty destination and a playing source");
+            break;
+        }
         auto& track = state_.loopers[state_.selectedLooper].tracks[trackIndex];
         if (track.state == TrackState::Recording || track.state == TrackState::Resampling) {
+            if (track.state == TrackState::Resampling)
+                finishResample(state_.selectedLooper, trackIndex);
             track.state = TrackState::Playing;
             state_.resampleMode = ResampleMode::Off;
             appendEvent("track stopped: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1));
         } else {
             state_.transport.playing = true;
             stopOtherRecordings(state_.selectedLooper, trackIndex);
+            if (state_.resampleMode != ResampleMode::Off) {
+                auto& bank = state_.loopers[state_.selectedLooper];
+                const bool all = state_.resampleMode == ResampleMode::AllLoopers;
+                const bool explicitSelection = std::any_of(bank.tracks.begin(), bank.tracks.end(),
+                    [](const auto& t) { return t.selected; });
+                for (auto& looper : state_.loopers)
+                    for (auto& source : looper.tracks)
+                        source.resampleSource = source.state == TrackState::Playing
+                            && (all || (&looper == &bank && (!explicitSelection || source.selected)));
+                track.selected = false;
+            }
             track.sampleLengthBars = state_.selectedSampleLengthBars;
             track.state = state_.resampleMode == ResampleMode::Off ? TrackState::Recording : TrackState::Resampling;
             appendEvent("track started: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1) + " as " + toString(track.state));
@@ -138,22 +164,97 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::ClearTrack: {
         const auto trackIndex = clampIndex(command.index, kTracksPerLooper);
         auto& track = state_.loopers[state_.selectedLooper].tracks[trackIndex];
+        if (track.state == TrackState::Resampling)
+            handle(ControllerCommand{command.controller, CommandType::StopResampling});
         track = TrackStateData{};
         appendEvent("track cleared: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1));
+        break;
+    }
+    case CommandType::ToggleExtraMute:
+        state_.yaeltex.extraMute = !state_.yaeltex.extraMute;
+        break;
+    case CommandType::ReleaseHeldMutes:
+        for (auto& bank : state_.loopers) {
+            if (bank.heldMute && bank.isMuted())
+                bank.volume = kNominalLoopVolume;
+            bank.heldMute = false;
+            for (auto& track : bank.tracks) {
+                if (track.heldMute && track.isMuted())
+                    track.volume = kNominalLoopVolume;
+                track.heldMute = false;
+            }
+        }
+        break;
+    case CommandType::ReleaseTrackMute: {
+        const auto index = clampIndex(command.index, kTracksPerLooper);
+        // Selection may have changed since the physical button went down.
+        for (auto& bank : state_.loopers) {
+            auto& track = bank.tracks[index];
+            if (track.heldMute && state_.yaeltex.extraMute && track.isMuted())
+                track.volume = kNominalLoopVolume;
+            track.heldMute = false;
+        }
+        break;
+    }
+    case CommandType::ReleaseLooperMute: {
+        auto& bank = state_.loopers[clampIndex(command.index, kLoopers)];
+        if (bank.heldMute && state_.yaeltex.extraMute && bank.isMuted())
+            bank.volume = kNominalLoopVolume;
+        bank.heldMute = false;
         break;
     }
     case CommandType::ToggleTrackMute: {
         const auto trackIndex = clampIndex(command.index, kTracksPerLooper);
         auto& track = state_.loopers[state_.selectedLooper].tracks[trackIndex];
-        track.muted = !track.muted;
+        track.heldMute = state_.yaeltex.extraMute;
+        track.volume = !track.heldMute && track.isMuted() ? kNominalLoopVolume : 0.0F;
         appendEvent("track mute toggled");
         break;
     }
     case CommandType::ToggleLooperMute: {
         const auto looperIndex = clampIndex(command.index, kLoopers);
         auto& looper = state_.loopers[looperIndex];
-        looper.muted = !looper.muted;
+        looper.heldMute = state_.yaeltex.extraMute;
+        looper.volume = !looper.heldMute && looper.isMuted() ? kNominalLoopVolume : 0.0F;
         appendEvent("looper mute toggled");
+        break;
+    }
+    case CommandType::PressTrackGate: {
+        const auto i = clampIndex(command.index, kTracksPerLooper);
+        for (auto& bank : state_.loopers)
+            if (bank.tracks[i].gateHeld)
+                return;
+        auto& track = state_.loopers[state_.selectedLooper].tracks[i];
+        track.gateHeld = true;
+        if (track.isMuted())
+            track.volume = kNominalLoopVolume;
+        break;
+    }
+    case CommandType::PressLooperGate: {
+        auto& bank = state_.loopers[clampIndex(command.index, kLoopers)];
+        bank.gateHeld = true;
+        if (bank.isMuted())
+            bank.volume = kNominalLoopVolume;
+        break;
+    }
+    case CommandType::ReleaseAllGates:
+    case CommandType::ReleaseTrackGate:
+    case CommandType::ReleaseLooperGate: {
+        const bool all = command.type == CommandType::ReleaseAllGates;
+        for (int l = 0; l < kLoopers; ++l) {
+            auto& bank = state_.loopers[l];
+            if (bank.gateHeld && (all || (command.type == CommandType::ReleaseLooperGate && command.index == l))) {
+                bank.gateHeld = false;
+                    bank.volume = 0.0F;
+            }
+            for (int t = 0; t < kTracksPerLooper; ++t) {
+                auto& track = bank.tracks[t];
+                if (track.gateHeld && (all || (command.type == CommandType::ReleaseTrackGate && command.index == t))) {
+                    track.gateHeld = false;
+                    track.volume = 0.0F;
+                }
+            }
+        }
         break;
     }
     case CommandType::ToggleTrackInvert: {
@@ -182,6 +283,17 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent("track pan changed");
         break;
     }
+    case CommandType::ResetVolumePan:
+        for (auto& bank : state_.loopers) {
+            bank.volume = kNominalLoopVolume;
+            bank.pan = 0.5F;
+            for (auto& track : bank.tracks) {
+                track.volume = kNominalLoopVolume;
+                track.pan = 0.5F;
+            }
+        }
+        appendEvent("looper and track levels reset");
+        break;
     case CommandType::SetLooperPan: {
         const auto looperIndex = clampIndex(command.index, kLoopers);
         state_.loopers[looperIndex].pan = clampLevel(command.value);
@@ -211,8 +323,14 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent("recording stopped");
         break;
     case CommandType::StopTransport:
+        state_.yaeltex.selectedClockDivision = -1;
+        state_.yaeltex.repeaterSlot = -1;
         state_.transport.playing = false;
         appendEvent("transport stopped");
+        break;
+    case CommandType::AlignTransport:
+        ++state_.transport.alignmentGeneration;
+        appendEvent("transport downbeat aligned");
         break;
     case CommandType::RestartAllLoopers:
         state_.transport.playing = true;
@@ -284,6 +402,13 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         const auto slot = clampIndex(command.index, kSamplerSlots);
         if (!state_.sampler.slots[slot].loaded)
             break;
+        if (state_.yaeltex.selectedClockDivision >= 0 && state_.yaeltex.repeaterSlot < 0) {
+            state_.yaeltex.repeaterSlot = slot;
+            // A new copy starts at unity, independent of the previous take's Vol/Drop.
+            state_.yaeltex.topFxParameters[0] = 1.0F;
+            ++state_.yaeltex.repeatAnchorGeneration;
+            state_.transport.playing = true;
+        }
         ++state_.sampler.slots[slot].triggerCount;
         state_.sampler.slots[slot].playing = true;
         appendEvent("sampler slot triggered: " + std::to_string(slot + 1));
@@ -297,18 +422,27 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     }
     case CommandType::StartResampleSelectedLooper:
-        state_.resampleMode = ResampleMode::SelectedLooper;
-        appendEvent("resample mode: selected looper");
+    case CommandType::StartResampleAllLoopers: {
+        const auto mode = command.type == CommandType::StartResampleSelectedLooper
+            ? ResampleMode::SelectedLooper : ResampleMode::AllLoopers;
+        const bool disarm = state_.resampleMode == mode;
+        stopOtherRecordings(-1, -1);
+        state_.resampleMode = disarm ? ResampleMode::Off : mode;
+        appendEvent("resample mode: " + toString(state_.resampleMode));
         break;
-    case CommandType::StartResampleAllLoopers:
-        state_.resampleMode = ResampleMode::AllLoopers;
-        appendEvent("resample mode: all loopers");
-        break;
+    }
     case CommandType::StopResampling:
+        if (state_.resampleMode != ResampleMode::Off)
+            stopOtherRecordings(-1, -1);
         state_.resampleMode = ResampleMode::Off;
         appendEvent("resample mode off");
         break;
     case CommandType::ResetLooper:
+        // Discard the destination without committing the bounce's mixer changes.
+        state_.resampleMode = ResampleMode::Off;
+        for (auto& bank : state_.loopers)
+            for (auto& source : bank.tracks)
+                source.resampleSource = false;
         resetLooper(state_.selectedLooper);
         appendEvent("selected looper reset");
         break;
@@ -344,7 +478,7 @@ std::string LiveLoopingEngine::renderTextSnapshot() const
 
     for (int looper = 0; looper < kLoopers; ++looper) {
         out << "L" << looper + 1 << " vol=" << state_.loopers[looper].volume;
-        if (state_.loopers[looper].muted) {
+        if (state_.loopers[looper].isMuted()) {
             out << " muted";
         }
         if (state_.loopers[looper].inverted) {
@@ -355,7 +489,7 @@ std::string LiveLoopingEngine::renderTextSnapshot() const
             const auto& trackState = state_.loopers[looper].tracks[track];
             out << "T" << track + 1 << "=" << toString(trackState.state)
                 << "/" << trackState.sampleLengthBars << "bar";
-            if (trackState.muted) {
+            if (trackState.isMuted()) {
                 out << "m";
             }
             if (trackState.inverted) {
@@ -408,6 +542,67 @@ void LiveLoopingEngine::resetLooper(int looperIndex)
     }
 }
 
+int LiveLoopingEngine::recordingTarget(int requested) const noexcept
+{
+    if (requested < -1 || requested >= kTracksPerLooper)
+        return -1;
+    const auto& tracks = state_.loopers[state_.selectedLooper].tracks;
+    if (state_.resampleMode == ResampleMode::Off)
+        return requested == -1 ? 0 : requested;
+    int freeTrack = -1;
+    for (int i = 0; i < kTracksPerLooper; ++i) {
+        if (tracks[i].state == TrackState::Resampling)
+            return requested < 0 || requested == i ? i : -1;
+        if (tracks[i].state == TrackState::Empty && freeTrack < 0)
+            freeTrack = i;
+    }
+    const auto target = requested < 0 ? freeTrack : requested;
+    if (target < 0 || tracks[target].state != TrackState::Empty)
+        return -1;
+    const bool selectedOnly = state_.resampleMode == ResampleMode::SelectedLooper
+        && std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return t.selected; });
+    for (int l = 0; l < kLoopers; ++l) {
+        if (state_.resampleMode == ResampleMode::SelectedLooper && l != state_.selectedLooper)
+            continue;
+        const auto& bank = state_.loopers[l];
+        if (bank.isMuted())
+            continue;
+        for (const auto& source : bank.tracks)
+            if (source.state == TrackState::Playing && (!selectedOnly || source.selected)
+                && !source.isMuted())
+                return target;
+    }
+    return -1;
+}
+
+void LiveLoopingEngine::finishResample(int looperIndex, int trackIndex)
+{
+    const bool all = state_.resampleMode == ResampleMode::AllLoopers;
+    for (int l = 0; l < kLoopers; ++l) {
+        auto& bank = state_.loopers[l];
+        if (all && l != looperIndex)
+            bank.volume = 0.0F;
+        for (auto& source : bank.tracks) {
+            if (source.resampleSource && l == looperIndex)
+                source.volume = 0.0F;
+            source.resampleSource = false;
+            if (all || l == looperIndex)
+                source.selected = false;
+        }
+    }
+    auto& bank = state_.loopers[looperIndex];
+    if (all) {
+        bank.volume = kNominalLoopVolume;
+        bank.pan = 0.5F;
+        bank.inverted = false;
+    }
+    auto& target = bank.tracks[trackIndex];
+    target.volume = kNominalLoopVolume;
+    target.pan = 0.5F;
+    target.inverted = false;
+    state_.resampleMode = ResampleMode::Off;
+}
+
 void LiveLoopingEngine::stopOtherRecordings(int looperIndex, int trackIndex)
 {
     for (int looper = 0; looper < kLoopers; ++looper) {
@@ -417,6 +612,8 @@ void LiveLoopingEngine::stopOtherRecordings(int looperIndex, int trackIndex)
             }
             auto& candidate = state_.loopers[looper].tracks[track];
             if (candidate.state == TrackState::Recording || candidate.state == TrackState::Resampling) {
+                if (candidate.state == TrackState::Resampling)
+                    finishResample(looper, track);
                 candidate.state = TrackState::Playing;
             }
         }
@@ -432,6 +629,8 @@ void LiveLoopingEngine::completeTrackRecording(int looperIndex, int trackIndex)
         return;
     }
 
+    if (track.state == TrackState::Resampling)
+        finishResample(safeLooper, safeTrack);
     track.state = TrackState::Playing;
     state_.resampleMode = ResampleMode::Off;
     appendEvent("track completed: L" + std::to_string(safeLooper + 1) + " T" + std::to_string(safeTrack + 1));

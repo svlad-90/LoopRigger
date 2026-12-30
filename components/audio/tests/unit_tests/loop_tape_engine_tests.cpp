@@ -1,5 +1,7 @@
 #include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/Repeater.h"
 #include "loop_rigger/audio/DrumPads.h"
+#include "loop_rigger/audio/SamplerDistortion.h"
 #include "loop_rigger/audio/BarPosition.h"
 
 #include <atomic>
@@ -109,7 +111,7 @@ void testRecordPlaybackAndOverwrite()
     expect(near(frame.left, 0.3F), "Unvisited tape must survive a partial take");
     track.state = loop_rigger::core::TrackState::Recording;
     engine.synchronize(state);
-    engine.processTrackSample(track, 0, 0, 32, {}, 1.0F, 0.6F);
+    engine.processTrackSample(track, 0, 0, 32, {}, 1.0F, {0.6F, 0.6F});
     frame = engine.processTrackSample(track, 0, 0, 48, {}, 1.0F);
     expect(near(frame.left, 0) && near(frame.right, 0), "Next pass should not monitor previous audio");
     track.state = loop_rigger::core::TrackState::Playing;
@@ -166,8 +168,20 @@ void testTempoChangesPreservePhaseAndChangeSpeed()
     expect(near(engine.processTrackSample(track, 0, 0, 24, {}, 1.0F).left, 0.6F), "Interpolate across wrap");
     expect(near(engine.processTrackSample(track, 0, 0, 25, {}, 1.0F).left, 0.8F), "Slow playback reaches the downbeat");
     expect(std::abs(engine.transportBeats(25, 4.0) - 8.0) < 0.00001, "Transport must retain beat phase");
+    ++state.alignmentGeneration;
+    engine.synchronize(state, {nullptr, 31});
+    expect(engine.transportBeats(31, 4.0) == 0 && engine.playbackBeats(31, 4.0) == 8.75,
+           "Align changes the grid, not the audio clock");
+    expect(near(engine.processTrackSample(track, 0, 0, 31, {}, 1.0F).left, 0.0F)
+           && engine.telemetry(31).tracks[0][0].positionSamples == 3,
+           "Alignment must not jump to the nonzero attack");
+    state.bpm = 60.0F;
+    engine.synchronize(state, {nullptr, 33});
+    expect(engine.transportBeats(36, 4.0) == 1 && engine.playbackBeats(36, 4.0) == 9.75,
+           "Aligned grid and tape continue at the same rate after tempo changes");
     ++state.restartGeneration;
     engine.synchronize(state);
+    expect(engine.transportBeats(0, 4.0) == 0, "Hard restart clears the grid offset");
     expect(engine.telemetry(0).tracks[0][0].positionSamples == 0, "Restart resets tempo history");
     state.bpm = 120.0F;
     track.state = loop_rigger::core::TrackState::Recording;
@@ -257,9 +271,152 @@ void testRecordingStartsWithPhaseAlignedPreRoll()
 
 } // namespace
 
+void testSamplerDistortion()
+{
+    using loop_rigger::audio::SamplerDistortion;
+    SamplerDistortion clean, wet, half, zeroDrive;
+    for (auto* fx : {&clean, &wet, &half, &zeroDrive})
+        fx->prepare(48000);
+    for (int i = 0; i < 128; ++i) {
+        const float input = i == 0 ? 0.8F : 0.0F;
+        const auto dry = clean.process(input, 1, 0);
+        const auto distorted = wet.process(input, 1, 1);
+        const auto blend = half.process(input, 1, 0.5F);
+        expect(dry == (i == SamplerDistortion::latencySamples ? 0.8F : 0.0F), "Dry impulse retains exact amplitude");
+        expect(zeroDrive.process(input, 0, 1) == dry, "Zero drive is clean");
+        expect(near(blend, (dry + distorted) * 0.5F), "Dry and wet must share timing");
+        if (i == SamplerDistortion::latencySamples)
+            expect(std::abs(distorted) < 0.6F && distorted > 0.1F, "Drive rounds a high peak");
+        if (i > 2 * SamplerDistortion::latencySamples)
+            expect(distorted == 0.0F, "Filter tails decay to silence");
+    }
+    wet.prepare(44100);
+    float level = 0;
+    for (int i = 0; i < 128; ++i)
+        level = wet.process(0.25F, 1, 1);
+    expect(std::abs(level - 0.25F) < 0.001F, "Compensate at reference level");
+    wet.prepare(48000);
+    expect(wet.process(0, 1, 1) == 0, "Audio restart clears history");
+}
+
+void testRepeater()
+{
+    using namespace loop_rigger::audio;
+    Repeater repeat;
+    RealtimeAudioState state;
+    state.transportPlaying = true;
+    state.repeaterDivision = 2;
+    repeat.synchronize(state, 0);
+    expect(repeat.triggerAt(0, 0.01) == -1, "Grid alone must not trigger");
+    state.repeaterSlot = 4;
+    state.samplerSlots[4].loaded = true;
+    state.samplerSlots[2].loaded = true;
+    for (int key = 0; key < 8; ++key) {
+        state.repeaterDivision = key;
+        repeat.synchronize(state, 0);
+        expect(Repeater::hitsPerBar(key) == (1 << key), "Ruler and audio share bar subdivisions");
+        const int interval = 2560 >> key;
+        for (int sample = 1; sample <= interval * 3; ++sample)
+            expect(repeat.triggerAt(sample / 640.0, 1.0 / 640) == (sample % interval ? -1 : 4),
+                   "Only selected pad triggers once per subdivision");
+    }
+    state.repeaterDivision = 2;
+    repeat.synchronize(state, 0);
+    expect(repeat.triggerAt(1.7, 0.01) == -1, "No off-grid manual hit");
+    state.repeaterSlot = 2;
+    repeat.synchronize(state, 1.0);
+    expect(repeat.triggerAt(1.99, 0.01) == -1 && repeat.triggerAt(2.0, 0.01) == 2, "Replace on next beat");
+    LoopTapeEngine clock;
+    state.bpm = 120;
+    clock.synchronize(state);
+    ++state.alignmentGeneration;
+    clock.synchronize(state, {nullptr, 1760});
+    repeat.synchronize(state, 2.75);
+    expect(clock.playbackBeats(1760, 1280) == 2.75, "Alignment must not seek a playing tape");
+    for (int i = 0; i < 640 * 12; ++i) {
+        const auto beat = clock.playbackBeats(1760 + i, 1280);
+        const int hit = repeat.triggerAt(beat, 1.0 / 640);
+        expect(hit == (i % 640 == 160 ? 2 : -1), "Silent ruler alignment preserves the live strike's anchor");
+    }
+    state.repeaterSlot = -1;
+    repeat.synchronize(state, 4.0);
+    expect(repeat.triggerAt(4.0, 0.01) == -1, "Drop cancels future hits");
+    state.repeaterSlot = 4;
+    repeat.synchronize(state, 4.125);
+    expect(repeat.triggerAt(4.125, 0.01) == -1 && repeat.triggerAt(5.125, 0.01) == 4,
+           "New selection starts with a live hit, then a full interval");
+    state.samplerSlots[4].loaded = false;
+    repeat.synchronize(state, 5.5);
+    expect(repeat.triggerAt(6.125, 0.01) == 4, "Captured repeat survives a cleared source");
+    // Press ten milliseconds early, then cross the beat in a different audio block.
+    state.samplerSlots[4].loaded = true;
+    state.samplerSlots[4].playing = true;
+    state.bpm = 124;
+    state.repeaterDivision = 2;
+    Repeater latched;
+    constexpr double stride = 124.0 / (60.0 * 48000);
+    int count = 0;
+    for (int i = 0; i < 96000; ++i) {
+        if (i % 257 == 0)
+            latched.synchronize(state, 1.0 + (i - 480) * stride);
+        const auto beat = 1.0 + (i - 480) * stride;
+        if (latched.triggerAt(beat, stride) >= 0) {
+            ++count;
+            expect(std::abs(i - count / stride) < 1.0, "Each period starts from the original off-grid strike");
+        }
+    }
+    expect(count == 4, "Four full intervals after off-grid selection");
+    state.repeaterDivision = 3;
+    ++state.samplerSlots[4].triggerCount;
+    latched.synchronize(state, 5.2);
+    const auto anchor = 1.0 - 480 * stride;
+    expect(latched.triggerAt(anchor + 4.5, stride) == 4, "Live pad and rate change retain original groove");
+    expect(std::abs(latched.markerOffset(0) - (anchor - 0.5)) < 1.0e-8, "Ruler marks offset of playing copy");
+    ++state.repeatAnchorGeneration;
+    latched.synchronize(state, 5.625);
+    expect(latched.triggerAt(5.625, stride) == -1 && latched.triggerAt(6.125, stride) == 4,
+           "Drop and relatch of the same pad between callbacks refreshes anchor");
+}
+
 void testPadRecording()
 {
     loop_rigger::audio::DrumPads pads;
+    pads.prepare(48000);
+    pads.trigger(0);
+    pads.triggerRepeat(0);
+    float livePeak = 0;
+    for (int i = 0; i < 128; ++i)
+        livePeak = std::max(livePeak, std::abs(pads.next(0.0F)));
+    expect(livePeak > 0.001F, "Live pad remains audible at zero repeat gain even on a grid edge");
+    pads.prepare(48000);
+    pads.triggerRepeat(0);
+    for (int i = 0; i < 128; ++i)
+        expect(pads.next(0.0F) == 0, "Vol zero silences only automatic strikes");
+    pads.prepare(48000);
+    loop_rigger::audio::DrumPads manual, copy;
+    for (int pad = 0; pad < 8; ++pad) {
+        // Isolate each strike: live pads can overlap, but the repeater has one voice.
+        manual.prepare(48000);
+        copy.prepare(48000);
+        manual.trigger(pad);
+        copy.triggerRepeat(pad);
+        for (int frame = 0; frame < 512; ++frame)
+            expect(near(manual.next(), copy.next(1.0F)), "Unity repeat matches live strike for each pad");
+    }
+    manual.prepare(48000);
+    copy.prepare(48000);
+    for (int i = 0; i < 1024; ++i) {
+        if (i == 0 || i == 480) {
+            pads.triggerRepeat(0);
+            copy.trigger(0);
+        }
+        if (i == 220 || i == 750) {
+            pads.trigger(0);
+            manual.trigger(0);
+        }
+        expect(near(pads.next(0.35F), manual.next() + 0.35F * copy.next()),
+               "Same pad live and repeated must have independent cursors and gain");
+    }
     pads.prepare(48000);
     loop_rigger::audio::LoopTapeEngine tape;
     loop_rigger::audio::RealtimeAudioState state;
@@ -273,18 +430,64 @@ void testPadRecording()
     float hit = 0;
     for (int i = 0; i < 128; ++i) {
         hit = pads.next();
-        const auto monitor = tape.processTrackSample(track, 0, 0, i, {0.1F, 0.2F}, 0.5F, hit);
+        const auto monitor = tape.processTrackSample(track, 0, 0, i, {0.1F, 0.2F}, 0.5F, state.mixPad(hit));
         expect(near(monitor.left, 0.05F) && near(monitor.right, 0.1F), "Direct pad must not be monitored twice");
     }
     expect(std::abs(hit) > 0.001F, "Expected audible drum transient");
+    state.samplerVolume = 0.5F;
+    state.samplerPan = 1.0F;
+    loop_rigger::audio::SamplerDistortion fx;
+    fx.prepare(48000);
+    float processed = 0;
+    for (int i = 0; i < 64; ++i)
+        processed = fx.process(0.8F, 1, 1);
+    const auto live = state.mixPad(processed);
+    tape.processTrackSample(track, 0, 0, 128, {0.1F, 0.2F}, 0.5F, live);
+    state.samplerVolume = 0.0F;
     track.state = loop_rigger::core::TrackState::Playing;
     tape.synchronize(state);
     const auto replay = tape.processTrackSample(track, 0, 0, 96127, {}, 1.0F);
+    const auto panned = tape.processTrackSample(track, 0, 0, 96128, {}, 1.0F);
+    expect(near(panned.left, 0.05F) && near(panned.right, 0.1F + live.right) && near(live.right, 0.125F),
+           "Sampler strip affects only the pad and is printed once to stereo tape");
     expect(near(replay.left, 0.05F + hit) && near(replay.right, 0.1F + hit), "Tape must retain mic and pad independently");
+}
+
+void testResampleTape()
+{
+    using namespace loop_rigger::audio;
+    using namespace loop_rigger::core;
+    TrackAudioState source;
+    source.state = TrackState::Playing;
+    source.volume = 0.5F;
+    source.pan = 0.25F;
+    source.inverted = true;
+    const StereoFrame raw{0.8F, 0.4F}, monitor{0.1F, 0.05F};
+    expect(near(resampleFrame(ResampleMode::SelectedLooper, source, raw, monitor).left, 0), "Exclude unselected tape");
+    source.resampleSource = true;
+    const auto local = resampleFrame(ResampleMode::SelectedLooper, source, raw, monitor);
+    expect(near(local.left, -0.4F) && near(local.right, -0.1F), "Print only track gain, polarity and balance");
+    const auto all = resampleFrame(ResampleMode::AllLoopers, source, raw, monitor);
+    expect(near(all.left, 0.1F) && near(all.right, 0.05F), "All prints the already mixed signal once");
+    LoopTapeEngine tape;
+    RealtimeAudioState state;
+    state.bpm = 120;
+    auto& target = state.loopers[0].tracks[1];
+    target.state = TrackState::Resampling;
+    expect(tape.prepareRecording({0, 1, 1, 120, 48000}), "Prepare bounce");
+    tape.synchronize(state);
+    tape.processTrackSample(target, 0, 1, 123, local, 1.0F);
+    target.state = TrackState::Playing;
+    tape.synchronize(state);
+    const auto replay = tape.processTrackSample(target, 0, 1, 96123, {}, 1.0F);
+    expect(near(replay.left, local.left) && near(replay.right, local.right), "Phase-aligned stereo bounce");
 }
 
 int main()
 {
+    testResampleTape();
+    testSamplerDistortion();
+    testRepeater();
     testPadRecording();
     using loop_rigger::audio::barSixteenth;
     for (int i = 0; i < 32; ++i) {
