@@ -394,6 +394,45 @@ void testPadRecording()
         expect(pads.next(0.0F) == 0, "Vol zero silences only automatic strikes");
     pads.prepare(48000);
     loop_rigger::audio::DrumPads manual, copy;
+    std::array<float, 8> signatures{};
+    for (int source = 0; source < 16; ++source) {
+        manual.prepare(48000);
+        manual.trigger(source % 8, source / 8);
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0, energy = 0;
+        // BS.1770 K weighting at 48 kHz, fixed window for short one-shots.
+        for (int frame = 0; frame < 28800; ++frame) {
+            const double x = manual.next();
+            expect(std::abs(x) < .75, "Single pad leaves mixing headroom");
+            const double y = 1.53512486*x - 2.69169619*x1 + 1.19839281*x2 + 1.69065929*y1 - .73248077*y2;
+            const double z = y - 2*y1 + y2 + 1.99004745*z1 - .99007225*z2;
+            x2 = x1;
+            x1 = x;
+            y2 = y1;
+            y1 = y;
+            z2 = z1;
+            z1 = z;
+            energy += z*z;
+        }
+        const auto level = 10 * std::log10(energy / 28800);
+        if (source >= 8)
+            expect(std::abs(level + 18.5) < .3, "Bass bank loudness");
+        else
+            expect(level > -24 && level < -21, "Percussion level with peak-limited trims");
+    }
+    for (int pad = 0; pad < 8; ++pad) {
+        manual.prepare(48000);
+        copy.prepare(48000);
+        manual.trigger(pad, 1);
+        copy.triggerRepeat(pad, 1);
+        for (int frame = 0; frame < 2048; ++frame) {
+            const auto sample = manual.next();
+            expect(near(sample, copy.next(1.0F)), "Bass repeat matches live strike");
+            signatures[pad] += sample * sample;
+        }
+        expect(signatures[pad] > 1, "Bass sample must be audible");
+        for (int prior = 0; prior < pad; ++prior)
+            expect(!near(signatures[pad], signatures[prior]), "Bass pads have distinct envelopes");
+    }
     for (int pad = 0; pad < 8; ++pad) {
         // Isolate each strike: live pads can overlap, but the repeater has one voice.
         manual.prepare(48000);

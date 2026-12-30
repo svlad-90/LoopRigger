@@ -33,7 +33,42 @@ public:
             sounds_[5][i] = gain * decay(31) * (.6*tone(470)+.4*tone(1710));
             sounds_[6][i] = gain * decay(12) * std::sin(6.28318530718 * (107*t + 1-decay(28)));
             sounds_[7][i] = gain * decay(16) * (.45*tone(540)+.35*tone(845)+.2*tone(1240));
+
+            // A1 one-shots. Truncate harmonics before pitch-up to keep the top end smooth.
+            const auto phase = 6.28318530718 * 55 * t;
+            double square = 0, saw = 0, triangle = 0, pulse = 0;
+            for (int h = 1; h <= 31 && h * 55 < rate * .24; ++h) {
+                const auto harmonic = std::sin(h * phase) / h;
+                saw += harmonic;
+                if (h % 4 != 0)
+                    pulse += std::sin(h * .7853981633974483) * harmonic;
+                if (h % 2 != 0) {
+                    square += harmonic;
+                    triangle += (h % 4 == 1 ? harmonic : -harmonic) / h;
+                }
+            }
+            const auto bass = [&](double speed, double wave) {
+                return static_cast<float>(gain * decay(speed) * wave);
+            };
+            sounds_[8][i] = bass(3, tone(55));
+            sounds_[9][i] = bass(3, triangle);
+            sounds_[10][i] = bass(3, square);
+            sounds_[11][i] = bass(3, saw);
+            sounds_[12][i] = bass(3, .6 * tone(55) + .4 * 1.41421356237 * pulse);
+            sounds_[13][i] = bass(4, std::sin(phase + 1.6 * decay(7) * tone(165)));
+            sounds_[14][i] = bass(3, .65 * tone(55) + .35 * tone(55.9));
+            sounds_[15][i] = bass(5, std::tanh(2 * std::sin(phase + 1.2 * (1 - decay(55)))));
         }
+        // Separate bank targets: sustain needs more weight than bright transients.
+        // Limit the boost on short percussion to leave room for their peaks.
+        constexpr std::array<float, soundCount> trims{
+            1.105F, .778F, 1.98F, .973F, 1.13F, 1.66F, 1.083F, 1.82F,
+            1.041F, 1.026F, .863F, .703F, .931F, 1.036F, 1.163F, 1.138F
+        };
+        for (std::size_t source = 0; source < soundCount; ++source)
+            for (auto& sample : sounds_[source])
+                sample *= trims[source];
+
         // A second, band-limited copy reduces aliasing when reading up to twice as fast.
         // Symmetric convolution here keeps the two attacks aligned without live latency.
         for (std::size_t pad = 0; pad < sounds_.size(); ++pad) {
@@ -58,17 +93,22 @@ public:
         playing_ = false;
     }
 
-    void trigger(std::size_t pad) noexcept
+    void trigger(std::size_t pad, std::size_t bank = 0) noexcept
     {
-        if (pad < sounds_.size())
-            voices_[pad] = {pad, 0, 0};
+        if (pad >= padCount || bank >= bankCount)
+            return;
+        const auto source = bank * padCount + pad;
+        voices_[source] = {source, 0, 0};
     }
 
-    void triggerRepeat(std::size_t pad) noexcept
+    void triggerRepeat(std::size_t pad, std::size_t bank = 0) noexcept
     {
         // Share immutable sample data, never the live pad's playback cursors.
-        if (pad < sounds_.size() && (voices_[pad].source != pad || voices_[pad].position != 0))
-            voices_.back() = {pad, 0, 0};
+        if (pad >= padCount || bank >= bankCount)
+            return;
+        const auto source = bank * padCount + pad;
+        if (voices_[source].source != source || voices_[source].position != 0)
+            voices_.back() = {source, 0, 0};
     }
 
     void setPitch(float position, float mix) noexcept
@@ -117,14 +157,16 @@ public:
 
 private:
     static constexpr std::size_t padCount = 8;
+    static constexpr std::size_t bankCount = 2;
+    static constexpr std::size_t soundCount = padCount * bankCount;
     struct Voice {
-        std::size_t source = padCount;
+        std::size_t source = soundCount;
         std::size_t position = 0;
         double shifted = 0;
     };
-    std::array<std::vector<float>, padCount> sounds_;
-    std::array<std::vector<float>, padCount> lowpass_;
-    std::array<Voice, padCount + 1> voices_{};
+    std::array<std::vector<float>, soundCount> sounds_;
+    std::array<std::vector<float>, soundCount> lowpass_;
+    std::array<Voice, soundCount + 1> voices_{};
     double smoothing_ = 1, rate_ = 1, targetRate_ = 1, mix_ = 1, targetMix_ = 1;
     bool playing_ = false;
 };

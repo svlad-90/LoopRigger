@@ -378,6 +378,12 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     case CommandType::TriggerPresetSlot:
         state_.yaeltex.selectedPresetSlot = clampIndex(command.index, kPresetSlots);
+        if (state_.yaeltex.selectedPresetSlot >= 1) {
+            auto& sampler = state_.sampler;
+            sampler.bank = state_.yaeltex.selectedPresetSlot == 1 ? 0 : state_.yaeltex.selectedPresetSlot - 2;
+            for (int i = 0; i < kSamplerSlots; ++i)
+                sampler.slots[i].loaded = sampler.bank < SamplerState::factoryBanks && !sampler.cleared[sampler.bank][i];
+        }
         appendEvent("preset slot: " + std::to_string(state_.yaeltex.selectedPresetSlot + 1));
         break;
     case CommandType::SetSidechainParameter: {
@@ -404,11 +410,13 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             break;
         if (state_.yaeltex.selectedClockDivision >= 0 && state_.yaeltex.repeaterSlot < 0) {
             state_.yaeltex.repeaterSlot = slot;
+            state_.yaeltex.repeaterBank = state_.sampler.bank;
             // A new copy starts at unity, independent of the previous take's Vol/Drop.
             state_.yaeltex.topFxParameters[0] = 1.0F;
             ++state_.yaeltex.repeatAnchorGeneration;
             state_.transport.playing = true;
         }
+        state_.sampler.slots[slot].triggerBank = state_.sampler.bank;
         ++state_.sampler.slots[slot].triggerCount;
         state_.sampler.slots[slot].playing = true;
         appendEvent("sampler slot triggered: " + std::to_string(slot + 1));
@@ -417,7 +425,9 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::ClearSamplerSlot: {
         const auto slot = clampIndex(command.index, kSamplerSlots);
         state_.sampler.slots[slot].loaded = false;
-        state_.sampler.slots[slot].playing = false;
+        state_.sampler.cleared[state_.sampler.bank][slot] = true;
+        if (state_.sampler.slots[slot].triggerBank == state_.sampler.bank)
+            state_.sampler.slots[slot].playing = false;
         appendEvent("sampler slot cleared: " + std::to_string(slot + 1));
         break;
     }

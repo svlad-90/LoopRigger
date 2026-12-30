@@ -3363,6 +3363,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 2
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 30
       }
     },
     {
@@ -3370,6 +3375,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 3
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 31
       }
     },
     {
@@ -3377,6 +3387,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 4
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 32
       }
     },
     {
@@ -3384,6 +3399,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 5
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 33
       }
     },
     {
@@ -3391,6 +3411,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 6
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 34
       }
     },
     {
@@ -3398,6 +3423,11 @@
       "command": {
         "type": "trigger_preset_slot",
         "index": 7
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 35
       }
     },
     {

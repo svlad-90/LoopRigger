@@ -105,6 +105,9 @@ def mappings() -> list[HardwareMapping]:
         digital(f"animation_{offset + 1}", "trigger_animation_slot", 1, 20 + offset)
         digital(f"sampler_slot_{offset + 1}", "trigger_sampler_slot", 1, 40 + offset)
 
+    for offset in range(6):
+        digital(f"preset_pr{offset + 1}", "trigger_preset_slot", 1, 30 + offset)
+
     for offset in range(4):
         digital(f"mute_{offset + 1}", "toggle_track_mute", 0, 44 + offset)
         digital(f"mute_{offset + 5}", "toggle_looper_mute", 0, 52 + offset)

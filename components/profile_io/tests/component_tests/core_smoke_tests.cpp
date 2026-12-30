@@ -309,7 +309,7 @@ void testYaeltexPerformanceCommands()
     expect(state.centerFx.parameters[0] == 0.75F, "center FX parameter should store value");
     expect(state.centerFx.joysticks[1] == 0.25F, "center FX joystick should store value");
     expect(state.master.parameters[4] == 0.5F, "master parameter should store value");
-    expect(state.sampler.slots[6].loaded, "sampler slot should become loaded");
+    expect(!state.sampler.slots[6].loaded && state.sampler.slots[6].triggerBank == 0, "Empty bank preserves previous strike source");
     expect(state.sampler.slots[6].playing, "sampler slot should become playing");
     expect(state.loopers[3].volume == 0.35F, "looper volume command should target its indexed looper");
     expect(state.loopers[state.selectedLooper].tracks[2].selected, "track selection command should toggle track selection on the selected looper");
@@ -488,6 +488,12 @@ void checkYaeltexButtons(const MidiMapper& mapper)
     expect(surface.repeaterSlot == 1 && repeater.state().sampler.slots[1].triggerCount == 2,
            "Pressing the same pad retriggers without cancelling the grid");
     expect(repeater.state().transport.playing, "Repeater starts the common clock");
+    key(1, 31, 127);
+    key(1, 41, 127);
+    key(1, 41, 0);
+    expect(surface.repeaterBank == 0 && repeater.state().sampler.slots[1].triggerBank == 1,
+           "New bank plays live without replacing the repeat source");
+    key(1, 30, 127);
     const auto sync = mapper.mapWidget({"master_tempo", WidgetEventType::Press, 1.0F});
     expect(sync && sync->type == CommandType::AlignTransport, "Tempo click aligns without rewinding");
     const auto previousBpm = repeater.state().transport.bpm;
@@ -719,7 +725,7 @@ void checkYaeltexButtons(const MidiMapper& mapper)
             }
         }
     }
-    expect(addresses.size() == 126, "Yaeltex button count: " + std::to_string(addresses.size()));
+    expect(addresses.size() == 132, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()
@@ -837,6 +843,10 @@ void testYaeltexMapping()
     expect(mappedAnimation->index == 3, "animation_4 should map to zero-based animation slot 4");
 
     const auto mappedPresetSlot = mapper.mapWidget({"preset_pr5", WidgetEventType::Press, 1.0F});
+    for (int i = 0; i < 6; ++i) {
+        const auto preset = mapper.mapMidi({MidiMessageType::ControlChange, 1, 30 + i, 127});
+        expect(preset && preset->type == CommandType::TriggerPresetSlot && preset->index == i + 2, "Physical Pr bank");
+    }
     expect(mappedPresetSlot.has_value(), "Yaeltex preset slot widget should map to a command");
     expect(mappedPresetSlot->type == CommandType::TriggerPresetSlot, "preset button should trigger preset slot");
     expect(mappedPresetSlot->index == 6, "preset_pr5 should map to zero-based preset slot 7");

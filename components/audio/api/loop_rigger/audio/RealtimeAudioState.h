@@ -26,6 +26,7 @@ struct LooperAudioState {
 };
 
 struct SamplerSlotAudioState {
+    int triggerBank = 0;
     unsigned triggerCount = 0;
     bool loaded = false;
     bool playing = false;
@@ -62,6 +63,7 @@ inline StereoFrame resampleFrame(core::ResampleMode mode, const TrackAudioState&
 struct RealtimeAudioState {
     int repeaterDivision = -1;
     int repeaterSlot = -1;
+    int repeaterBank = 0;
     unsigned repeatAnchorGeneration = 0;
     float repeaterGain = 1.0F;
     float samplerVolume = 1.0F;

@@ -1368,7 +1368,8 @@ private:
                 return state.yaeltex.repeaterSlot < 0 ? 13 : 37;
             return 120;
         }
-        if (const auto slot = suffixNumber(id, "sampler_slot_"); slot > 0 && state.yaeltex.repeaterSlot == slot - 1)
+        if (const auto slot = suffixNumber(id, "sampler_slot_"); slot > 0 && state.yaeltex.repeaterSlot == slot - 1
+            && state.yaeltex.repeaterBank == state.sampler.bank)
             return 37;
         const auto momentaryActive = control.buttonLatched || control.activeUntilMs > juce::Time::getMillisecondCounterHiRes();
 
@@ -2750,6 +2751,7 @@ private:
             repaintNumberedIds("animation_", 1, loop_rigger::core::kAnimationSlots);
             return;
         case CommandType::TriggerPresetSlot:
+            repaintNumberedIds("sampler_slot_", 1, loop_rigger::core::kSamplerSlots);
             repaintIds({"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"});
             return;
         case CommandType::TriggerSamplerSlot:
@@ -3355,7 +3357,7 @@ public:
             const auto info = ruler.removeFromRight(154);
             graphics.setFont(juce::Font(juce::FontOptions(13.0F, juce::Font::bold)));
             graphics.setColour(armed ? juce::Colour(0xffffb320) : juce::Colour(0xff48dc98));
-            const auto label = armed ? juce::String("Pick pad") : "Pad " + juce::String(surface.repeaterSlot + 1);
+            const auto label = armed ? juce::String("Pick pad") : "Pr." + juce::String(surface.repeaterBank + 1) + ":" + juce::String(surface.repeaterSlot + 1);
             graphics.drawText(label + "  /  " + juce::String(hits) + " per bar", info, juce::Justification::centred);
         }
         const auto lane = ruler.removeFromBottom(9);
@@ -4582,7 +4584,7 @@ private:
             const auto beat = firstBeat + sample * beatsPerSample;
             const auto gridBeat = gridStart + sample * beatsPerSample;
             if (const int hit = repeater_.triggerAt(beat, beatsPerSample); hit >= 0) {
-                pads_.triggerRepeat(static_cast<std::size_t>(hit));
+                pads_.triggerRepeat(static_cast<std::size_t>(hit), state.repeaterBank);
                 audioLastHit_.store(static_cast<int>(std::fmod(gridBeat * 32.0 + 1.0e-7, 128.0)));
             }
             const auto raw = pads_.next(state.repeaterGain);
@@ -4784,6 +4786,7 @@ private:
         result.bpm = state.transport.bpm;
         result.repeaterDivision = state.yaeltex.selectedClockDivision;
         result.repeaterSlot = state.yaeltex.repeaterSlot;
+        result.repeaterBank = state.yaeltex.repeaterBank;
         result.repeatAnchorGeneration = state.yaeltex.repeatAnchorGeneration;
         result.repeaterGain = state.yaeltex.topFxParameters[0];
         result.resampleMode = state.resampleMode;
@@ -4808,6 +4811,7 @@ private:
         }
         for (int slot = 0; slot < loop_rigger::core::kSamplerSlots; ++slot) {
             result.samplerSlots[slot].loaded = state.sampler.slots[slot].loaded;
+            result.samplerSlots[slot].triggerBank = state.sampler.slots[slot].triggerBank;
             result.samplerSlots[slot].triggerCount = state.sampler.slots[slot].triggerCount;
             result.samplerSlots[slot].playing = state.sampler.slots[slot].playing;
         }
@@ -4838,7 +4842,7 @@ private:
             });
             for (std::size_t i = 0; i < next.samplerSlots.size(); ++i)
                 if (next.samplerSlots[i].playing && next.samplerSlots[i].triggerCount != realtimeAudioState_.samplerSlots[i].triggerCount) {
-                    pads_.trigger(i);
+                    pads_.trigger(i, next.samplerSlots[i].triggerBank);
                 }
             realtimeAudioState_ = next;
         }

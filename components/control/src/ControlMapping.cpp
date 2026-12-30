@@ -725,7 +725,9 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     const char* presetSlotLabels[] = {"On/Off", "Default", "Pr.1", "Pr.2", "Pr.3", "Pr.4", "Pr.5", "Pr.6"};
     for (int slot = 0; slot < 8; ++slot) {
         profile.widgets.push_back(button(presetSlotIds[slot], presetSlotLabels[slot], "preset_slot", 0, slot));
-        profile.bindings.push_back(widgetBinding(presetSlotIds[slot], CommandType::TriggerPresetSlot, slot));
+        profile.bindings.push_back(slot < 2
+            ? widgetBinding(presetSlotIds[slot], CommandType::TriggerPresetSlot, slot)
+            : midiBinding(presetSlotIds[slot], MidiMessageType::ControlChange, 1, 28 + slot, CommandType::TriggerPresetSlot, slot));
     }
 
     for (int track = 0; track < 4; ++track) {
@@ -913,7 +915,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
         momentaryPalette);
     setFeedbackRange(profile, "remixer_mode_", kRemixerModes, 0, 104, FeedbackRole::Selection, selectedPalette);
     setFeedbackRange(profile, "animation_", 8, 1, 20, FeedbackRole::Momentary, momentaryPalette);
-    setFeedbackList(profile, {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"}, 0, 0, FeedbackRole::Selection, selectedPalette);
+    setFeedbackList(profile, {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"}, 1, 28, FeedbackRole::Selection, selectedPalette);
     setFeedbackRange(profile, "sampler_slot_", 8, 1, 40, FeedbackRole::Momentary, momentaryPalette);
     assignController(profile);
 }

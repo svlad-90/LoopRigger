@@ -122,12 +122,16 @@ struct CenterFxState {
 };
 
 struct SamplerSlotState {
+    int triggerBank = 0;
     unsigned triggerCount = 0;
     bool loaded = true;
     bool playing = false;
 };
 
 struct SamplerState {
+    static constexpr int factoryBanks = 2;
+    int bank = 0;
+    std::array<std::array<bool, kSamplerSlots>, kPresetSlots - 2> cleared{};
     std::array<SamplerSlotState, kSamplerSlots> slots{};
 };
 
@@ -145,11 +149,12 @@ struct YaeltexSurfaceState {
     bool extraMute = false;
     int selectedClockDivision = -1;
     int repeaterSlot = -1;
+    int repeaterBank = 0;
     unsigned repeatAnchorGeneration = 0;
     std::array<float, kTopFxParameters> topFxParameters{1.0F};
     int selectedRemixerMode = 0;
     int selectedAnimationSlot = 0;
-    int selectedPresetSlot = 0;
+    int selectedPresetSlot = 2;
     std::array<float, kSidechainParameters> sidechainParameters{};
 };
 
