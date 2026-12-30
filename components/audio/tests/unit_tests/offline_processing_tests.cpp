@@ -407,6 +407,8 @@ void testHostGraphProcessorMixesDefaultRuntimeRoutes()
     const LooperAudioState looper;
     const auto& track = looper.tracks[0];
     const auto gain = loopPlaybackGain(looper.volume, track.volume);
+    expect(looper.volume == 1.0F && track.volume == 1.0F, "Both Vol/Pan rows must start at maximum");
+    expect(nearlyEqual(loopPlaybackGain(0.5F, 1.0F), 0.5F), "Half volume must halve playback gain");
     const auto frame = balanceTrack({gain, gain}, track.pan);
     expect(nearlyEqual(frame.left, 1.0F) && nearlyEqual(frame.right, 1.0F), "Default playback should preserve both channels");
     expect(nearlyEqual(loopPlaybackGain(0, track.volume), 0.0F), "Zero fader should still silence playback");

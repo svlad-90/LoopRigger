@@ -182,6 +182,12 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent("track pan changed");
         break;
     }
+    case CommandType::SetLooperPan: {
+        const auto looperIndex = clampIndex(command.index, kLoopers);
+        state_.loopers[looperIndex].pan = clampLevel(command.value);
+        appendEvent("looper pan changed");
+        break;
+    }
     case CommandType::SetLooperVolume: {
         const auto looperIndex = clampIndex(command.index, kLoopers);
         state_.loopers[looperIndex].volume = clampLevel(command.value);

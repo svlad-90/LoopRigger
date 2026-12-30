@@ -85,6 +85,7 @@ def mappings() -> list[HardwareMapping]:
         encoder(f"vol_pan_t{index + 1}", "set_track_volume", 16 + index)
         encoder(f"vol_pan_t{index + 1}", "set_track_pan", 16 + index, "switch_config")
         encoder(f"vol_pan_l{index + 1}", "set_looper_volume", 24 + index)
+        encoder(f"vol_pan_l{index + 1}", "set_looper_pan", 24 + index, "switch_config")
         encoder(f"sidechain_stash_t{index + 1}", "set_sidechain_parameter", 20 + index)
         encoder(f"sidechain_decay_t{index + 1}", "set_sidechain_parameter", 28 + index)
 

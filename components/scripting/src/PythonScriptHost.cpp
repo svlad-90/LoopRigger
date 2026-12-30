@@ -177,6 +177,7 @@ bool parseCommandType(const std::string& value, core::CommandType& result)
         {"set_track_volume", core::CommandType::SetTrackVolume},
         {"set_track_pan", core::CommandType::SetTrackPan},
         {"set_looper_volume", core::CommandType::SetLooperVolume},
+        {"set_looper_pan", core::CommandType::SetLooperPan},
         {"toggle_track_selection", core::CommandType::ToggleTrackSelection},
         {"start_transport", core::CommandType::StartTransport},
         {"stop_transport", core::CommandType::StopTransport},

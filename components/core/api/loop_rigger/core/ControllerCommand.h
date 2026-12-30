@@ -37,6 +37,7 @@ enum class CommandType {
     SetTrackVolume,
     SetTrackPan,
     SetLooperVolume,
+    SetLooperPan,
     ToggleTrackSelection,
     StartTransport,
     StopTransport,

@@ -198,6 +198,9 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "set_track_pan") {
         return core::CommandType::SetTrackPan;
     }
+    if (value == "set_looper_pan") {
+        return core::CommandType::SetLooperPan;
+    }
     if (value == "set_looper_volume") {
         return core::CommandType::SetLooperVolume;
     }

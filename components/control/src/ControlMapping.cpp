@@ -222,7 +222,13 @@ std::optional<core::ControllerCommand> MidiMapper::mapMidi(const MidiEvent& even
 
         auto command = binding.command;
         if (binding.useEventValue) {
-            command.value = normalizeMidiValue(event.value);
+            // MIDI pan has a dedicated centre at 64 and asymmetric ranges.
+            if (command.type == CommandType::SetTrackPan || command.type == CommandType::SetLooperPan) {
+                const auto value = std::clamp(event.value, 0, 127);
+                command.value = value <= 64 ? value / 128.0F : 0.5F + (value - 64) / 126.0F;
+            } else {
+                command.value = normalizeMidiValue(event.value);
+            }
         }
         return command;
     }
@@ -462,6 +468,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             track,
             InputTarget::Mic,
             true));
+        profile.bindings.back().triggerOnNonZero = false;
         profile.bindings.push_back(midiBinding(
             "vol_pan_t" + std::to_string(track + 1),
             MidiMessageType::ControlChange,
@@ -471,6 +478,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             track,
             InputTarget::Mic,
             true));
+        profile.bindings.back().triggerOnNonZero = false;
 
         profile.widgets.push_back(button("select_t" + std::to_string(track + 1), "Select T" + std::to_string(track + 1), "track_select", 0, track));
         profile.bindings.push_back(midiBinding(
@@ -493,6 +501,10 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             looper,
             InputTarget::Mic,
             true));
+        profile.bindings.back().triggerOnNonZero = false;
+        profile.bindings.push_back(midiBinding("vol_pan_l" + std::to_string(looper + 1),
+            MidiMessageType::ControlChange, 2, 24 + looper, CommandType::SetLooperPan, looper, InputTarget::Mic, true));
+        profile.bindings.back().triggerOnNonZero = false;
     }
 
     profile.widgets.push_back(button("resample_selected", "Resample L", "resampling", 0, 0));

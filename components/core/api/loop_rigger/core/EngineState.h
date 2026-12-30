@@ -19,7 +19,7 @@ constexpr int kSamplerSlots = 8;
 constexpr int kMasterParameters = 8;
 constexpr int kClockDivisions = 8;
 constexpr double kBeatsPerBar = 4.0;
-constexpr float kNominalLoopVolume = 0.8F;
+constexpr float kNominalLoopVolume = 1.0F;
 constexpr double recordingBarsForGrid(int index) noexcept
 {
     return index >= 0 && index < 6 ? 0.5 / (1 << index) / kBeatsPerBar : 0.0;
@@ -86,6 +86,7 @@ struct TrackStateData {
 
 struct LooperState {
     float volume = kNominalLoopVolume;
+    float pan = 0.5F;
     bool muted = false;
     bool inverted = false;
     std::array<TrackStateData, kTracksPerLooper> tracks{};

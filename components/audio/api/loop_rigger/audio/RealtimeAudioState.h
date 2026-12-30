@@ -18,6 +18,7 @@ struct TrackAudioState {
 
 struct LooperAudioState {
     float volume = core::kNominalLoopVolume;
+    float pan = 0.5F;
     bool muted = false;
     bool inverted = false;
     std::array<TrackAudioState, core::kTracksPerLooper> tracks{};
@@ -31,8 +32,7 @@ struct SamplerSlotAudioState {
 
 inline float loopPlaybackGain(float looperVolume, float trackVolume) noexcept
 {
-    // Both faders at their starting position should pass the recorded level unchanged.
-    return (looperVolume * trackVolume) / (core::kNominalLoopVolume * core::kNominalLoopVolume);
+    return looperVolume * trackVolume;
 }
 
 inline StereoFrame balanceTrack(StereoFrame frame, float pan) noexcept

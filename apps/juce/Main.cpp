@@ -503,6 +503,7 @@ private:
         float valueX = 0.5F;
         float valueY = 0.5F;
         bool buttonLatched = false;
+        bool showPan = false;
         double activeUntilMs = 0.0;
         std::optional<loop_rigger::control::WidgetFeedback> feedback;
     };
@@ -1396,9 +1397,11 @@ private:
         }
 
         if (const auto track = suffixNumber(id, "vol_pan_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
-            setVisualValue(visual, state.loopers[state.selectedLooper].tracks[track - 1].volume);
+            const auto& target = state.loopers[state.selectedLooper].tracks[track - 1];
+            setVisualValue(visual, control.showPan ? target.pan : target.volume);
         } else if (const auto looper = suffixNumber(id, "vol_pan_l"); looper > 0 && looper <= loop_rigger::core::kLoopers) {
-            setVisualValue(visual, state.loopers[looper - 1].volume);
+            const auto& target = state.loopers[looper - 1];
+            setVisualValue(visual, control.showPan ? target.pan : target.volume);
         } else if (id == "center_fx_dry_wet") {
             setVisualValue(visual, state.centerFx.parameters[0]);
         } else if (id == "center_fx_lfo1_speed") {
@@ -2386,6 +2389,7 @@ private:
             0.5F,
             0.5F,
             false,
+            false,
             0.0,
             widget.feedback,
         };
@@ -2419,6 +2423,8 @@ public:
             }
         }
         if (auto* control = findControl(widgetEvent.widgetId)) {
+            control->showPan = command->type == loop_rigger::core::CommandType::SetTrackPan
+                || command->type == loop_rigger::core::CommandType::SetLooperPan;
             control->activeUntilMs = juce::Time::getMillisecondCounterHiRes() + 140.0;
         }
         return {bound, applyCommand(widgetEvent, command.value())};
@@ -2532,6 +2538,7 @@ private:
             repaintNumberedIds("mute_", 13, 16);
             return;
         case CommandType::SetLooperVolume:
+        case CommandType::SetLooperPan:
             repaintNumberedIds("vol_pan_l", 1, loop_rigger::core::kLoopers);
             return;
         case CommandType::StopRecording:
@@ -3409,7 +3416,19 @@ private:
         if (midiBridge_->outputName().empty()) {
             return;
         }
-        const auto snapshot = yaeltexSurface_->midiFeedbackSnapshot();
+        auto snapshot = yaeltexSurface_->midiFeedbackSnapshot();
+        // Shifted encoder values are persistent, not LEDs to black out at exit.
+        const auto& state = engine_.state();
+        const auto syncEncoder = [&](int cc, float volume, float pan) {
+            snapshot.push_back({{loop_rigger::control::MidiMessageType::ControlChange, 0, cc}, juce::roundToInt(volume * 127.0F)});
+            const auto value = pan <= 0.5F ? pan * 128.0F : 64.0F + (pan - 0.5F) * 126.0F;
+            snapshot.push_back({{loop_rigger::control::MidiMessageType::ControlChange, 2, cc}, juce::roundToInt(value)});
+        };
+        const auto& tracks = state.loopers[state.selectedLooper].tracks;
+        for (int i = 0; i < loop_rigger::core::kTracksPerLooper; ++i)
+            syncEncoder(16 + i, tracks[i].volume, tracks[i].pan);
+        for (int i = 0; i < loop_rigger::core::kLoopers; ++i)
+            syncEncoder(24 + i, state.loopers[i].volume, state.loopers[i].pan);
         const auto changes = midiFeedbackDiff_.changes(snapshot);
         for (const auto& feedback : changes) {
             if (midiBridge_->send(feedback.binding, feedback.value)) {
@@ -4309,7 +4328,8 @@ private:
                     left *= trackGains_[looper][track];
                     right *= trackGains_[looper][track];
                     const auto pan = juce::jlimit(0.0F, 1.0F, trackState.pan);
-                    const auto balanced = loop_rigger::audio::balanceTrack({left, right}, pan);
+                    const auto trackFrame = loop_rigger::audio::balanceTrack({left, right}, pan);
+                    const auto balanced = loop_rigger::audio::balanceTrack(trackFrame, looperState.pan);
                     addToBlock(*block, sample, balanced.left, balanced.right);
                 }
             }
@@ -4428,6 +4448,7 @@ private:
             const auto& sourceLooper = state.loopers[looper];
             auto& targetLooper = result.loopers[looper];
             targetLooper.volume = sourceLooper.volume;
+            targetLooper.pan = sourceLooper.pan;
             targetLooper.muted = sourceLooper.muted;
             targetLooper.inverted = sourceLooper.inverted;
             for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {

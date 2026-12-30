@@ -364,6 +364,21 @@ void checkMasterRows(const MidiMapper& mapper)
 
 void checkYaeltexButtons(const MidiMapper& mapper)
 {
+    LiveLoopingEngine mix;
+    for (int i = 0; i < 4; ++i) {
+        for (int cc : {16 + i, 24 + i}) {
+            for (int value : {0, 64, 127}) {
+                const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 2, cc, value});
+                if (cmd)
+                    mix.handle(*cmd);
+                const auto& state = mix.state();
+                const auto actual = cc < 24 ? state.loopers[0].tracks[i].pan : state.loopers[i].pan;
+                expect(cmd && actual == (value == 64 ? 0.5F : value == 0 ? 0.0F : 1.0F), "Pan must reach both ends and exact centre");
+            }
+            const auto zero = mapper.mapMidi({MidiMessageType::ControlChange, 0, cc, 0});
+            expect(zero && zero->value == 0.0F, "Volume must reach silence");
+        }
+    }
     std::set<std::tuple<int, int, int>> addresses;
     for (const auto& widget : mapper.profile().widgets) {
         if (widget.type != loop_rigger::control::WidgetType::Button)
@@ -432,7 +447,7 @@ void testYaeltexMapping()
     expect(mappedTrackPan.has_value(), "Yaeltex track pan CC should map to a command");
     expect(mappedTrackPan->type == CommandType::SetTrackPan, "Yaeltex channel 2 Vol/Pan T3 should set track pan");
     expect(mappedTrackPan->index == 2, "CC 18 on channel 2 should map to track 3 pan");
-    expect(mappedTrackPan->value > 0.5F && mappedTrackPan->value < 0.51F, "track pan CC value should normalize");
+    expect(mappedTrackPan->value == 0.5F, "CC 64 must be exact centre");
 
     const auto mappedPseudoKnob = mapper.mapWidget({"vol_pan_t3", WidgetEventType::Change, 0.25F});
     expect(mappedPseudoKnob.has_value(), "Yaeltex pseudo knob should map to a command");
