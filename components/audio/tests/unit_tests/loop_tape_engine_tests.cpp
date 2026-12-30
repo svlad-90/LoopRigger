@@ -394,6 +394,18 @@ void testPadRecording()
         expect(pads.next(0.0F) == 0, "Vol zero silences only automatic strikes");
     pads.prepare(48000);
     loop_rigger::audio::DrumPads manual, copy;
+    manual.prepare(48000);
+    manual.setPitch(.5F, 0.F);
+    manual.trigger(0, 1, 12);
+    int crossings = 0;
+    float previous = 0;
+    for (int i = 0; i < 12000; ++i) {
+        const float value = manual.next();
+        if (previous <= 0 && value > 0)
+            ++crossings;
+        previous = value;
+    }
+    expect(crossings == 28, "Octave doubles 55 Hz to 110 Hz even with pitch effect dry");
     std::array<float, 8> signatures{};
     for (int source = 0; source < 16; ++source) {
         manual.prepare(48000);

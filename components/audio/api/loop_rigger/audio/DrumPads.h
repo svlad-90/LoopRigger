@@ -93,12 +93,12 @@ public:
         playing_ = false;
     }
 
-    void trigger(std::size_t pad, std::size_t bank = 0) noexcept
+    void trigger(std::size_t pad, std::size_t bank = 0, int semitones = 0) noexcept
     {
         if (pad >= padCount || bank >= bankCount)
             return;
         const auto source = bank * padCount + pad;
-        voices_[source] = {source, 0, 0};
+        voices_[source] = {source, 0, 0, std::exp2(std::clamp(semitones, 0, 12) / 12.0)};
     }
 
     void triggerRepeat(std::size_t pad, std::size_t bank = 0) noexcept
@@ -130,23 +130,24 @@ public:
                 continue;
             const auto& sound = sounds_[i];
             const auto level = &voice == &voices_.back() ? repeatLevel : 1.0F;
-            if (voice.position < sound.size()) {
-                dry += level * sound[voice.position++];
+            // Scale transposition precedes the pitch effect, including its dry path.
+            const auto advance = [&](double& cursor, double speed) {
+                if (cursor >= sound.size())
+                    return 0.0F;
                 playing_ = true;
-            }
-            auto& cursor = voice.shifted;
-            if (cursor >= sound.size())
-                continue;
-            playing_ = true;
-            const auto n = static_cast<std::size_t>(cursor);
-            const auto fraction = static_cast<float>(cursor - n);
-            const auto read = [&](const auto& data) {
-                const auto nextValue = n + 1 < data.size() ? data[n + 1] : 0.0F;
-                return data[n] + fraction * (nextValue - data[n]);
+                const auto n = static_cast<std::size_t>(cursor);
+                const auto fraction = static_cast<float>(cursor - n);
+                cursor += speed;
+                const auto read = [&](const auto& data) {
+                    const auto nextValue = n + 1 < data.size() ? data[n + 1] : 0.0F;
+                    return data[n] + fraction * (nextValue - data[n]);
+                };
+                const float raw = read(sound);
+                const auto blend = static_cast<float>(std::clamp(speed - 1.0, 0.0, 1.0));
+                return blend > 0 ? raw + blend * (read(lowpass_[i]) - raw) : raw;
             };
-            const float raw = read(sound);
-            wet += level * (rate_ > 1.0 ? raw + static_cast<float>(rate_ - 1.0) * (read(lowpass_[i]) - raw) : raw);
-            cursor += rate_;
+            dry += level * advance(voice.position, voice.noteRate);
+            wet += level * advance(voice.shifted, voice.noteRate * rate_);
         }
         if (mix_ == 0.0 || dry == wet)
             return dry;
@@ -161,8 +162,9 @@ private:
     static constexpr std::size_t soundCount = padCount * bankCount;
     struct Voice {
         std::size_t source = soundCount;
-        std::size_t position = 0;
+        double position = 0;
         double shifted = 0;
+        double noteRate = 1;
     };
     std::array<std::vector<float>, soundCount> sounds_;
     std::array<std::vector<float>, soundCount> lowpass_;

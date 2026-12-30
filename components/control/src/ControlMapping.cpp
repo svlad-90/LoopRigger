@@ -92,6 +92,14 @@ ControllerWidget* findWidget(ControllerProfile& profile, const std::string& widg
     return iterator != profile.widgets.end() ? &*iterator : nullptr;
 }
 
+// Physical CCs from the live unit, encoded as channel * 128 + CC.
+// Conflicting legacy controls stay widget-only until measured.
+constexpr int remixerAddresses[kRemixerModes] = {
+    -1, -1, -1, -1, -1, 107, 131, -1,
+    116, 108, 132, 115, 117, 109, 133, -1,
+    118, 110, 122, 123, 119, 111, 126, 127
+};
+
 void setFeedback(
     ControllerProfile& profile,
     const std::string& widgetId,
@@ -679,7 +687,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
         "Extra 3",
         "REVERSE",
         "CTRL all",
-        "min/max",
+        "Min/Maj",
         "Nat.",
         "Reverb",
         "I",
@@ -701,13 +709,12 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     };
     for (int mode = 0; mode < kRemixerModes; ++mode) {
         profile.widgets.push_back(button("remixer_mode_" + std::to_string(mode + 1), remixerModeLabels[mode], "remixer_mode", mode / 4, mode % 4));
-        profile.bindings.push_back(midiBinding(
-            "remixer_mode_" + std::to_string(mode + 1),
-            MidiMessageType::ControlChange,
-            0,
-            104 + mode,
-            CommandType::TriggerRemixerMode,
-            mode));
+        const auto address = remixerAddresses[mode];
+        const auto id = "remixer_mode_" + std::to_string(mode + 1);
+        profile.bindings.push_back(address < 0
+            ? widgetBinding(id, CommandType::TriggerRemixerMode, mode)
+            : midiBinding(id, MidiMessageType::ControlChange, address / 128, address % 128,
+                          CommandType::TriggerRemixerMode, mode));
     }
 
     for (int slot = 0; slot < 8; ++slot) {
@@ -913,7 +920,12 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
         40,
         FeedbackRole::Momentary,
         momentaryPalette);
-    setFeedbackRange(profile, "remixer_mode_", kRemixerModes, 0, 104, FeedbackRole::Selection, selectedPalette);
+    for (int mode = 0; mode < kRemixerModes; ++mode) {
+        const auto address = remixerAddresses[mode];
+        if (address >= 0)
+            setFeedback(profile, "remixer_mode_" + std::to_string(mode + 1), address / 128, address % 128,
+                        FeedbackRole::Selection, selectedPalette);
+    }
     setFeedbackRange(profile, "animation_", 8, 1, 20, FeedbackRole::Momentary, momentaryPalette);
     setFeedbackList(profile, {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"}, 1, 28, FeedbackRole::Selection, selectedPalette);
     setFeedbackRange(profile, "sampler_slot_", 8, 1, 40, FeedbackRole::Momentary, momentaryPalette);

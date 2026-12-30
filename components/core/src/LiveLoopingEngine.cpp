@@ -368,10 +368,33 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::TriggerRemixerMacro:
         appendEvent("remixer macro: " + std::to_string(command.index + 1));
         break;
-    case CommandType::TriggerRemixerMode:
+    case CommandType::TriggerRemixerMode: {
+        auto& sampler = state_.sampler;
+        auto& scale = sampler.scale;
+        const auto mode = clampIndex(command.index, kRemixerModes);
+        if (mode == 5) {
+            scale.major = !scale.major;
+            break;
+        }
+        if (mode == 6 || mode == 10 || mode == 14) {
+            scale.major = false;
+            scale.minor = mode == 6 ? MinorScale::Natural : mode == 10 ? MinorScale::Harmonic : MinorScale::Melodic;
+            break;
+        }
+        if (const auto step = PadScale::degree(mode); step >= 0) {
+            if (sampler.activePad >= 0) {
+                auto& pad = sampler.slots[sampler.activePad];
+                pad.triggerBank = sampler.activeBank;
+                pad.semitones = scale.offset(step);
+                pad.playing = true;
+                ++pad.triggerCount;
+            }
+            break;
+        }
         state_.yaeltex.selectedRemixerMode = clampIndex(command.index, kRemixerModes);
         appendEvent("remixer mode: " + std::to_string(state_.yaeltex.selectedRemixerMode + 1));
         break;
+    }
     case CommandType::TriggerAnimationSlot:
         state_.yaeltex.selectedAnimationSlot = clampIndex(command.index, kAnimationSlots);
         appendEvent("animation slot: " + std::to_string(state_.yaeltex.selectedAnimationSlot + 1));
@@ -416,6 +439,9 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             ++state_.yaeltex.repeatAnchorGeneration;
             state_.transport.playing = true;
         }
+        state_.sampler.activePad = slot;
+        state_.sampler.activeBank = state_.sampler.bank;
+        state_.sampler.slots[slot].semitones = 0;
         state_.sampler.slots[slot].triggerBank = state_.sampler.bank;
         ++state_.sampler.slots[slot].triggerCount;
         state_.sampler.slots[slot].playing = true;
@@ -424,6 +450,8 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     }
     case CommandType::ClearSamplerSlot: {
         const auto slot = clampIndex(command.index, kSamplerSlots);
+        if (state_.sampler.activePad == slot && state_.sampler.activeBank == state_.sampler.bank)
+            state_.sampler.activePad = -1;
         state_.sampler.slots[slot].loaded = false;
         state_.sampler.cleared[state_.sampler.bank][slot] = true;
         if (state_.sampler.slots[slot].triggerBank == state_.sampler.bank)
@@ -535,7 +563,9 @@ void LiveLoopingEngine::appendEvent(std::string event)
 
 void LiveLoopingEngine::resetAll()
 {
+    const auto scale = state_.sampler.scale;
     state_ = EngineState{};
+    state_.sampler.scale = scale;
     state_.mic.fxParameters.fill(0.0F);
     state_.synth.fxParameters.fill(0.0F);
     for (int looper = 0; looper < kLoopers; ++looper) {

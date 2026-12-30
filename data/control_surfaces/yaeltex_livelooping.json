@@ -1802,7 +1802,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "min/max",
+      "label": "Min/Maj",
       "bounds": {
         "x": 1101,
         "y": 548,

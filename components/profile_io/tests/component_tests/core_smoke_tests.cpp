@@ -262,6 +262,46 @@ void testSampleLengthSelectionDoesNotResizeRecordedTracks()
     expect(state.loopers[1].tracks[0].sampleLengthBars == 0.5, "Next recording should take two beats");
 }
 
+void testPadScale()
+{
+    LiveLoopingEngine engine;
+    const auto press = [&](int mode) { engine.handle(yaeltexCommand(CommandType::TriggerRemixerMode, mode)); };
+    const auto& sampler = engine.state().sampler;
+    press(8);
+    expect(sampler.activePad == -1, "Degrees wait for a pad");
+    engine.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 3));
+    engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 2));
+    const auto& pad = sampler.slots[2];
+    const auto check = [&](std::array<int, 8> notes) {
+        const auto count = pad.triggerCount;
+        int step = 0;
+        for (int mode : {8, 12, 16, 20, 9, 13, 17, 21}) {
+            press(mode);
+            expect(pad.triggerBank == 1 && pad.semitones == notes[step], "Scale degree on selected bass");
+            ++step;
+        }
+        expect(pad.triggerCount == count + 8, "Each degree starts one strike");
+    };
+    check({0, 2, 3, 5, 7, 8, 10, 12});
+    press(5);
+    check({0, 2, 4, 5, 7, 9, 11, 12});
+    press(14);
+    check({0, 2, 3, 5, 7, 9, 11, 12});
+    press(5);
+    press(5);
+    check({0, 2, 3, 5, 7, 9, 11, 12});
+    press(5);
+    press(6);
+    check({0, 2, 3, 5, 7, 8, 10, 12});
+    press(10);
+    check({0, 2, 3, 5, 7, 8, 11, 12});
+    engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 2));
+    expect(pad.semitones == 0, "Direct hit restores root");
+    engine.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 5));
+    press(16);
+    expect(sampler.slots[5].semitones == 3 && pad.semitones == 0, "Latest pad owns degrees");
+}
+
 void testYaeltexPerformanceCommands()
 {
     LiveLoopingEngine engine;
@@ -725,7 +765,21 @@ void checkYaeltexButtons(const MidiMapper& mapper)
             }
         }
     }
-    expect(addresses.size() == 132, "Yaeltex button count: " + std::to_string(addresses.size()));
+    // I-VIII, Min/Maj, Nat., Harm., Melod. from the physical MIDI trace.
+    constexpr int modes[] = {8, 12, 16, 20, 9, 13, 17, 21, 5, 6, 10, 14};
+    constexpr int numbers[] = {116, 117, 118, 119, 108, 109, 110, 111, 107, 3, 4, 5};
+    for (int i = 0; i < 12; ++i) {
+        const int channel = i < 9 ? 0 : 1;
+        const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, channel, numbers[i], 127});
+        expect(cmd && cmd->type == CommandType::TriggerRemixerMode && cmd->index == modes[i], "Physical scale key");
+        expect(!mapper.mapMidi({MidiMessageType::ControlChange, channel, numbers[i], 0}), "Ignore scale release");
+        const auto id = "remixer_mode_" + std::to_string(modes[i] + 1);
+        const auto& widgets = mapper.profile().widgets;
+        const auto key = std::find_if(widgets.begin(), widgets.end(), [&](const auto& w) { return w.id == id; });
+        expect(key != widgets.end() && key->feedback && key->feedback->midi.channel == channel
+               && key->feedback->midi.number == numbers[i], "Scale LED matches physical key");
+    }
+    expect(addresses.size() == 125, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()
@@ -1227,7 +1281,7 @@ void expectYaeltexRemixerReferenceLabels(
         "Extra 3",
         "REVERSE",
         "CTRL all",
-        "min/max",
+        "Min/Maj",
         "Nat.",
         "Reverb",
         "I",
@@ -1685,6 +1739,7 @@ int main()
     testChangingLooperClosesRecording();
     testTrackRecordingUsesSelectedLengthUntilStopped();
     testSampleLengthSelectionDoesNotResizeRecordedTracks();
+    testPadScale();
     testYaeltexPerformanceCommands();
     testKaossPadMapping();
     testYaeltexMapping();

@@ -122,13 +122,41 @@ struct CenterFxState {
 };
 
 struct SamplerSlotState {
+    int semitones = 0;
     int triggerBank = 0;
     unsigned triggerCount = 0;
     bool loaded = true;
     bool playing = false;
 };
 
+enum class MinorScale { Harmonic, Melodic, Natural };
+
+struct PadScale {
+    bool major = false;
+    MinorScale minor = MinorScale::Natural;
+
+    static int degree(int mode) noexcept
+    {
+        // The two columns on the controller are I-IV and V-VIII.
+        if (mode < 8 || mode > 21 || mode % 4 > 1)
+            return -1;
+        return (mode - 8) / 4 + 4 * (mode % 4);
+    }
+
+    int offset(int step) const noexcept
+    {
+        constexpr int natural[] = {0, 2, 3, 5, 7, 8, 10, 12};
+        const bool raiseThird = major && step == 2;
+        const bool raiseSixth = (major || minor == MinorScale::Melodic) && step == 5;
+        const bool raiseSeventh = (major || minor != MinorScale::Natural) && step == 6;
+        return natural[step] + (raiseThird || raiseSixth || raiseSeventh ? 1 : 0);
+    }
+};
+
 struct SamplerState {
+    PadScale scale;
+    int activePad = -1;
+    int activeBank = 0;
     static constexpr int factoryBanks = 2;
     int bank = 0;
     std::array<std::array<bool, kSamplerSlots>, kPresetSlots - 2> cleared{};

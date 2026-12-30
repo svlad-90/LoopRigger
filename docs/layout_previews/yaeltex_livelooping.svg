@@ -200,7 +200,7 @@
 <rect x="1062" y="514" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
 <text x="1086.0" y="533.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">CTRL</text>
 <rect x="1122" y="514" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
-<text x="1146.0" y="533.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">min/max</text>
+<text x="1146.0" y="533.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">Min/Maj</text>
 <rect x="1182" y="514" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
 <text x="1206.0" y="533.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">Nat.</text>
 <rect x="1242" y="514" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>

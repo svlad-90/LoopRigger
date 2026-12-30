@@ -1331,7 +1331,15 @@ private:
             return indexMatches(state.centerFx.selectedBank, bank, loop_rigger::core::kCenterFxBanks);
         }
         if (const auto mode = suffixNumber(id, "remixer_mode_"); mode > 0) {
-            return indexMatches(state.yaeltex.selectedRemixerMode, mode, loop_rigger::core::kRemixerModes);
+            const auto& scale = state.sampler.scale;
+            using loop_rigger::core::MinorScale;
+            switch (mode - 1) {
+            case 5: return scale.major;
+            case 6: return !scale.major && scale.minor == MinorScale::Natural;
+            case 10: return !scale.major && scale.minor == MinorScale::Harmonic;
+            case 14: return !scale.major && scale.minor == MinorScale::Melodic;
+            default: return indexMatches(state.yaeltex.selectedRemixerMode, mode, loop_rigger::core::kRemixerModes);
+            }
         }
         if (const auto slot = suffixNumber(id, "animation_"); slot > 0) {
             return indexMatches(state.yaeltex.selectedAnimationSlot, slot, loop_rigger::core::kAnimationSlots);
@@ -1373,6 +1381,14 @@ private:
             return 37;
         const auto momentaryActive = control.buttonLatched || control.activeUntilMs > juce::Time::getMillisecondCounterHiRes();
 
+        if (const auto mode = suffixNumber(id, "remixer_mode_"); mode > 0) {
+            if (loop_rigger::core::PadScale::degree(mode - 1) >= 0)
+                return momentaryActive ? 37 : 120;
+            if (mode == 6)
+                return state.sampler.scale.major ? 37 : 13;
+            if (mode == 7 || mode == 11 || mode == 15)
+                return isEngineActive(control) ? 37 : 120;
+        }
         switch (feedback.role) {
         case loop_rigger::control::FeedbackRole::None:
             return palette.off;
@@ -1557,7 +1573,7 @@ private:
                         state.accent = juce::Colour(0xffffac16);
                 }
                 const auto& palette = control->feedback->palette;
-                if (control->id.startsWith("top_grid_"))
+                if (control->id.startsWith("top_grid_") || control->id.startsWith("remixer_mode_"))
                     state.active = ledValue != palette.off;
                 else
                     state.active = state.active || (ledValue != palette.off && ledValue != palette.dim);
@@ -2289,7 +2305,7 @@ private:
         drawYaeltexButtonGrid(graphics, body.getX() + 720, body.getY() + 24, 4, 2, {"4", "2", "1", "1/2", "1/4", "1/8", "1/16", "1/32"});
         drawYaeltexButtonGrid(graphics, body.getX() + 118, body.getY() + 158, 8, 2, {"Mute T1", "Mute T2", "Mute T3", "Mute T4", "Mute L1", "Mute L2", "Mute L3", "Mute L4", "Inv T1", "Inv T2", "Inv T3", "Inv T4", "Inv L1", "Inv L2", "Inv L3", "Inv L4"});
         drawYaeltexButtonGrid(graphics, body.getX() + 622, body.getY() + 312, 6, 2, {"FX1", "FX2", "FX3", "FX4", "FX5", "B1", "FX6", "FX7", "FX8", "FX9", "FX10", "B4"});
-        drawYaeltexButtonGrid(graphics, body.getX() + 1010, body.getY() + 330, 4, 7, {"FRZ", "Drop", "Extra", "REC", "RST", "RST all", "Extra 2", "STOP", "Gate", "Gate all", "Extra 3", "REV", "CTRL", "min/max", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "CLEAR", ""});
+        drawYaeltexButtonGrid(graphics, body.getX() + 1010, body.getY() + 330, 4, 7, {"FRZ", "Drop", "Extra", "REC", "RST", "RST all", "Extra 2", "STOP", "Gate", "Gate all", "Extra 3", "REV", "CTRL", "Min/Maj", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "CLEAR", ""});
         drawYaeltexButtonGrid(graphics, body.getX() + 622, body.getY() + 636, 8, 2, {"Ani.1", "Ani.2", "Ani.3", "Ani.4", "Ani.5", "Ani.6", "Ani.7", "Ani.8", "On/off", "Default", "Pr.1", "Pr.2", "Pr.3", "Pr.4", "Pr.5", "Pr.6"});
 
         for (int i = 0; i < 4; ++i) {
@@ -2527,6 +2543,7 @@ public:
         }
         return {bound, applyCommand(widgetEvent, command.value())};
     }
+
 
     std::vector<loop_rigger::midi_io::MidiFeedbackValue> midiFeedbackSnapshot() const
     {
@@ -3576,8 +3593,11 @@ private:
             midiBridge_->close();
         midiInputIdentifier_ = inputIdentifier;
         midiOutputIdentifier_ = outputIdentifier;
-        if (midiBridge_->outputName().empty() || outputIdentifier != activeOutput_)
+        if (midiBridge_->outputName().empty() || outputIdentifier != activeOutput_) {
             midiFeedbackDiff_.reset();
+            scaleLedSent_.fill(-1);
+            scaleSync_ = 0;
+        }
         activeOutput_ = outputIdentifier;
         if (inputIdentifier.empty() && outputIdentifier.empty()) {
             midiBridge_->close();
@@ -3611,6 +3631,12 @@ private:
             + " tx " + juce::String(midiSent_)
             + " failed " + juce::String(midiSendFailures_)
             + " drops " + juce::String(static_cast<juce::int64>(midiBridge_->droppedInputEvents()));
+        if (!midiBridge_->outputName().empty()) {
+            status += "\nLED tx ch/CC:value";
+            for (std::size_t i = 0; i < scaleCCs_.size(); ++i)
+                status += " " + juce::String(1 + scaleCCs_[i] / 128) + "/" + juce::String(scaleCCs_[i] % 128)
+                    + ":" + juce::String(scaleLedSent_[i]);
+        }
         if (diagnostics.callbackMessages > 0) {
             status += "\nlast size " + juce::String(lastSize)
                 + " bytes " + juce::String::toHexString(static_cast<int>(lastStatus)).paddedLeft('0', 2)
@@ -3680,7 +3706,11 @@ private:
         }
     }
 
-    void publishMidiFeedback()
+    static constexpr std::array<int, 12> scaleCCs_{116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133};
+    std::array<int, scaleCCs_.size()> scaleLedSent_{};
+    std::size_t scaleSync_ = 0;
+
+    void publishMidiFeedback(bool timerTick = false)
     {
         if (midiBridge_->outputName().empty()) {
             return;
@@ -3717,9 +3747,25 @@ private:
             syncEncoder(16 + i, tracks[i].volume, tracks[i].pan);
         for (int i = 0; i < loop_rigger::core::kLoopers; ++i)
             syncEncoder(24 + i, state.loopers[i].volume, state.loopers[i].pan);
-        const auto changes = midiFeedbackDiff_.changes(snapshot);
+        auto changes = midiFeedbackDiff_.changes(snapshot);
+        // One paced pass after the initial LED burst. Always read current state.
+        if (timerTick && scaleSync_ < scaleCCs_.size()) {
+            const auto cc = scaleCCs_[scaleSync_++];
+            const auto matches = [cc](const auto& led) {
+                return led.binding.type == loop_rigger::control::MidiMessageType::ControlChange
+                    && led.binding.channel * 128 + led.binding.number == cc;
+            };
+            const auto current = std::find_if(snapshot.begin(), snapshot.end(), matches);
+            if (current != snapshot.end() && std::none_of(changes.begin(), changes.end(), matches))
+                changes.push_back(*current);
+        }
         for (const auto& feedback : changes) {
             if (midiBridge_->send(feedback.binding, feedback.value)) {
+                if (feedback.binding.type == loop_rigger::control::MidiMessageType::ControlChange) {
+                    const auto it = std::find(scaleCCs_.begin(), scaleCCs_.end(), feedback.binding.channel * 128 + feedback.binding.number);
+                    if (it != scaleCCs_.end())
+                        scaleLedSent_[it - scaleCCs_.begin()] = feedback.value;
+                }
                 midiFeedbackDiff_.markSent(feedback);
                 ++midiSent_;
             } else {
@@ -4661,7 +4707,7 @@ private:
     void timerCallback() override
     {
         drainMidiInput();
-        publishMidiFeedback();
+        publishMidiFeedback(true);
         drainRealtimeTelemetry();
         const auto now = juce::Time::getMillisecondCounter();
         if (now - lastMidiScan_ >= 2000U) {
@@ -4812,6 +4858,7 @@ private:
         for (int slot = 0; slot < loop_rigger::core::kSamplerSlots; ++slot) {
             result.samplerSlots[slot].loaded = state.sampler.slots[slot].loaded;
             result.samplerSlots[slot].triggerBank = state.sampler.slots[slot].triggerBank;
+            result.samplerSlots[slot].semitones = state.sampler.slots[slot].semitones;
             result.samplerSlots[slot].triggerCount = state.sampler.slots[slot].triggerCount;
             result.samplerSlots[slot].playing = state.sampler.slots[slot].playing;
         }
@@ -4842,7 +4889,7 @@ private:
             });
             for (std::size_t i = 0; i < next.samplerSlots.size(); ++i)
                 if (next.samplerSlots[i].playing && next.samplerSlots[i].triggerCount != realtimeAudioState_.samplerSlots[i].triggerCount) {
-                    pads_.trigger(i, next.samplerSlots[i].triggerBank);
+                    pads_.trigger(i, next.samplerSlots[i].triggerBank, next.samplerSlots[i].semitones);
                 }
             realtimeAudioState_ = next;
         }
