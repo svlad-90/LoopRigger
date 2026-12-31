@@ -173,7 +173,18 @@ struct PadScale {
     }
 };
 
+constexpr int kRandInScaleMode = 22;
+
+struct ScaleSequence {
+    std::array<int, 64> steps{};
+    unsigned size = 0;
+};
+
 struct SamplerState {
+    ScaleSequence sequence;
+    double arpBeats = 1;
+    bool randomHeld = false;
+    unsigned randomGeneration = 0;
     PadScale scale;
     int activePad = -1;
     int activeBank = 0;

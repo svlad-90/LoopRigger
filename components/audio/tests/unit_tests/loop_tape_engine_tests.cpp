@@ -1,6 +1,7 @@
 #include "loop_rigger/audio/LoopTapeEngine.h"
 #include "loop_rigger/audio/LooperSidechain.h"
 #include "loop_rigger/audio/Repeater.h"
+#include "loop_rigger/audio/RandomScaleArp.h"
 #include "loop_rigger/audio/DrumPads.h"
 #include "loop_rigger/audio/SamplerDistortion.h"
 #include "loop_rigger/audio/BarPosition.h"
@@ -275,6 +276,47 @@ void testSlowOverdubMonitor()
         engine.processTrackSample(track, 0, 0, i, {}, 1.F);
     const auto lap = engine.processTrackSample(track, 0, 0, 32, {}, 1.F);
     expect(near(lap.left, .6F) && near(lap.right, .6F), "Both inputs play on next lap");
+}
+
+void testRandomScaleArp()
+{
+    using namespace loop_rigger::audio;
+    RealtimeAudioState state;
+    RandomScaleArp arp;
+    state.randomHeld = state.transportPlaying = true;
+    expect(!arp.synchronize(state, .25), "No sound before pad selection");
+    state.scalePad = 2;
+    state.scaleBank = 1;
+    state.arpBeats = .5;
+    expect(arp.synchronize(state, .25), "Press starts the clock");
+    int last = -1;
+    for (int i = 0; i < 64; ++i) {
+        const auto beat = .25 + i * .5;
+        const auto note = arp.next(beat, state);
+        bool valid = false;
+        for (int step = 0; step < 8; ++step)
+            valid |= note == state.padScale.offset(step);
+        expect(valid && note != last, "Draw a new degree from the current scale");
+        last = note;
+        expect(arp.next(beat + .499, state) == -1, "No extra hit before the next interval");
+        if (i == 31)
+            state.padScale.major = true;
+    }
+    state.randomHeld = false;
+    expect(!arp.synchronize(state, 32.25) && arp.next(33, state) == -1, "Release cancels all future hits");
+    state.randomHeld = true;
+    state.arpBeats = 2;
+    expect(arp.synchronize(state, 33) && arp.next(33, state) >= 0 && arp.next(34, state) < 0
+           && arp.next(35, state) >= 0, "New press anchors the current record length");
+    state.sequence.steps = {3, 3, 1};
+    state.sequence.size = 3;
+    expect(arp.next(37, state) == state.padScale.offset(3)
+           && arp.next(39, state) == state.padScale.offset(3)
+           && arp.next(41, state) == state.padScale.offset(1)
+           && arp.next(43, state) == state.padScale.offset(3), "Sequence repeats in press order");
+    state.sequence.size = 0;
+    expect(arp.next(45, state) >= 0, "Empty sequence resumes random steps");
+
 }
 
 void testRecordPlaybackAndOverdub()
@@ -805,6 +847,7 @@ int main()
     }
     testLooperSidechain();
     testSlowOverdubMonitor();
+    testRandomScaleArp();
     testRecordPlaybackAndOverdub();
     testDifferentLengthStartsCleanTape();
     testTempoChangesPreservePhaseAndChangeSpeed();

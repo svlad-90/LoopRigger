@@ -105,6 +105,10 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::SelectFractionalLength:
         if (recordingBarsForGrid(command.index) == 0.0)
             break;
+        if (state_.yaeltex.extraMute) {
+            state_.sampler.arpBeats = recordingBarsForGrid(command.index) * kBeatsPerBar;
+            break;
+        }
         state_.selectedSampleLengthBars = recordingBarsForGrid(command.index);
         appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBars) + " bars");
         break;
@@ -124,6 +128,10 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     }
     case CommandType::SelectSampleLength: {
+        if (state_.yaeltex.extraMute) {
+            state_.sampler.arpBeats = std::max(1, command.index);
+            break;
+        }
         state_.selectedSampleLengthBars = std::max(1, command.index) / kBeatsPerBar;
         appendEvent("sample length selected: " + std::to_string(state_.selectedSampleLengthBars) + " bars");
         break;
@@ -326,6 +334,7 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent("recording stopped");
         break;
     case CommandType::StopTransport:
+        state_.sampler.randomHeld = false;
         state_.yaeltex.selectedClockDivision = -1;
         state_.yaeltex.repeaterSlot = -1;
         state_.transport.playing = false;
@@ -371,10 +380,25 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
     case CommandType::TriggerRemixerMacro:
         appendEvent("remixer macro: " + std::to_string(command.index + 1));
         break;
+    case CommandType::ReleaseRandInScale:
+        state_.sampler.randomHeld = false;
+        break;
     case CommandType::TriggerRemixerMode: {
         auto& sampler = state_.sampler;
         auto& scale = sampler.scale;
         const auto mode = clampIndex(command.index, kRemixerModes);
+        if (mode == kRandInScaleMode) {
+            if (!sampler.randomHeld)
+                ++sampler.randomGeneration;
+            sampler.randomHeld = true;
+            if (sampler.activePad >= 0)
+                state_.transport.playing = true;
+            break;
+        }
+        if (mode == 18) {
+            sampler.sequence.size = 0;
+            break;
+        }
         if (mode == 5) {
             scale.major = !scale.major;
             break;
@@ -385,6 +409,9 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             break;
         }
         if (const auto step = PadScale::degree(mode); step >= 0) {
+            auto& seq = sampler.sequence;
+            if (seq.size < seq.steps.size())
+                seq.steps[seq.size++] = step;
             if (sampler.activePad >= 0) {
                 auto& pad = sampler.slots[sampler.activePad];
                 pad.triggerBank = sampler.activeBank;
@@ -467,6 +494,8 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             state_.transport.playing = true;
         }
         state_.sampler.activePad = slot;
+        if (state_.sampler.randomHeld)
+            state_.transport.playing = true;
         state_.sampler.activeBank = state_.sampler.bank;
         state_.sampler.slots[slot].semitones = 0;
         state_.sampler.slots[slot].triggerBank = state_.sampler.bank;

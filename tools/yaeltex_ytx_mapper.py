@@ -161,7 +161,7 @@ def mappings() -> list[HardwareMapping]:
     analog("center_fx_joystick_2", "set_center_fx_joystick", 34)
 
     # Live controller differs from the archived YTX.
-    for mode, address in enumerate((-1, -1, -1, -1, -1, 107, 131, -1, 116, 108, 132, 115, 117, 109, 133, -1, 118, 110, 122, 123, 119, 111, 126, 127)):
+    for mode, address in enumerate((-1, -1, -1, -1, -1, 107, 131, -1, 116, 108, 132, 115, 117, 109, 133, -1, 118, 110, 134, 123, 119, 111, 135, 127)):
         if address >= 0:
             digital(f"remixer_mode_{mode + 1}", "trigger_remixer_mode", address // 128, address % 128)
 

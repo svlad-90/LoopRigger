@@ -64,6 +64,7 @@ enum class CommandType {
     SetCenterFxJoystick,
     TriggerRemixerMacro,
     TriggerRemixerMode,
+    ReleaseRandInScale,
     TriggerAnimationSlot,
     TriggerPresetSlot,
     SetSidechainParameter,

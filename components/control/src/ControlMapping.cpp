@@ -97,7 +97,7 @@ ControllerWidget* findWidget(ControllerProfile& profile, const std::string& widg
 constexpr int remixerAddresses[kRemixerModes] = {
     -1, -1, -1, -1, -1, 107, 131, -1,
     116, 108, 132, 115, 117, 109, 133, -1,
-    118, 110, 122, 123, 119, 111, 126, 127
+    118, 110, 134, 123, 119, 111, 135, 127
 };
 
 void setFeedback(
@@ -216,6 +216,10 @@ bool MidiMapper::hasMidiBinding(const MidiEvent& event) const noexcept
 
 static std::optional<core::ControllerCommand> buttonRelease(core::ControllerCommand command)
 {
+    if (command.type == CommandType::TriggerRemixerMode && command.index == core::kRandInScaleMode) {
+        command.type = CommandType::ReleaseRandInScale;
+        return command;
+    }
     if (command.type == CommandType::SelectClockDivision) {
         command.type = CommandType::ReleaseRepeater;
         return command;
@@ -700,11 +704,11 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
         "Phaser",
         "III",
         "VII",
-        "",
+        "Reset\nTransp.",
         "",
         "IV",
         "VIII",
-        "MIDI\nSCALE",
+        "Rand in\nSeq",
         "CLEAR",
     };
     for (int mode = 0; mode < kRemixerModes; ++mode) {

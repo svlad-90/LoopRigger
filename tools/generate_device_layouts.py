@@ -295,7 +295,7 @@ def make_yaeltex_layout() -> Layout:
     ]
     for index, bounds, (widget_id, label) in grid(1062, 362, 48, 30, 4, macro_widgets, 12, 22):
         b.widget(widget_id, "round_rect", "interactive_button", bounds, widget_id, "remixer_macro", label)
-    add_text_grid(b, "remixer_mode", 1062, 466, 4, ["Gate", "Gate all", "Extra 3", "REV", "CTRL", "Min/Maj", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "CLEAR", ""], 48, 30, 12, 18)
+    add_text_grid(b, "remixer_mode", 1062, 466, 4, ["Gate", "Gate all", "Extra 3", "REV", "CTRL", "Min/Maj", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "", "", "IV", "VIII", "Rand", "CLEAR"], 48, 30, 12, 18)
 
     master_widgets = [
         ("master_tempo", "Master tempo"),

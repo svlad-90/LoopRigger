@@ -338,7 +338,7 @@ void testYaeltexPerformanceCommands()
     engine.handle(yaeltexCommand(CommandType::ToggleLooperInvert, 1));
     engine.handle(yaeltexCommand(CommandType::SelectClockDivision, 5));
     engine.handle(yaeltexCommand(CommandType::SetTopFxParameter, 1, 0.45F));
-    engine.handle(yaeltexCommand(CommandType::TriggerRemixerMode, 18));
+    engine.handle(yaeltexCommand(CommandType::TriggerRemixerMode, 19));
     engine.handle(yaeltexCommand(CommandType::TriggerAnimationSlot, 3));
     engine.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 6));
 
@@ -363,7 +363,7 @@ void testYaeltexPerformanceCommands()
     expect(state.loopers[1].inverted, "looper invert command should toggle indexed looper invert");
     expect(state.yaeltex.selectedClockDivision == 5, "clock division command should store selected division");
     expect(state.yaeltex.topFxParameters[1] == 0.45F, "top FX parameter should store value");
-    expect(state.yaeltex.selectedRemixerMode == 18, "remixer mode command should store selected mode");
+    expect(state.yaeltex.selectedRemixerMode == 19, "remixer mode command should store selected mode");
     expect(state.yaeltex.selectedAnimationSlot == 3, "animation command should store selected slot");
     expect(state.yaeltex.selectedPresetSlot == 6, "preset command should store selected slot");
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
@@ -516,6 +516,42 @@ void checkMasterRows(const MidiMapper& mapper)
 
 void checkYaeltexButtons(const MidiMapper& mapper)
 {
+    LiveLoopingEngine arp;
+    const auto down = mapper.mapMidi({MidiMessageType::ControlChange, 1, 7, 127});
+    const auto arpRelease = mapper.mapMidi({MidiMessageType::ControlChange, 1, 7, 0});
+    const auto& arpWidgets = mapper.profile().widgets;
+    const auto randKey = std::find_if(arpWidgets.begin(), arpWidgets.end(), [](const auto& w) {
+        return w.id == "remixer_mode_23";
+    });
+    expect(randKey != arpWidgets.end() && randKey->feedback
+           && randKey->feedback->midi.type == MidiMessageType::ControlChange
+           && randKey->feedback->midi.channel == 1 && randKey->feedback->midi.number == 7,
+           "Rand in Scale sends LED feedback on physical ch2 CC7");
+    expect(down && arpRelease && down->type == CommandType::TriggerRemixerMode && down->index == 22
+           && arpRelease->type == CommandType::ReleaseRandInScale, "Rand in Scale has two physical edges");
+    if (down && arpRelease) {
+        arp.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 4));
+        arp.handle(*down);
+        const auto& state = arp.state();
+        expect(state.sampler.randomHeld && state.transport.playing && state.sampler.activePad == 4,
+               "Rand in Scale follows the last pad");
+        arp.handle(*arpRelease);
+        expect(!state.sampler.randomHeld && state.transport.playing, "Release leaves running transport alone");
+        arp.handle(*down);
+        arp.handle(yaeltexCommand(CommandType::StopTransport));
+        expect(!state.sampler.randomHeld, "Stop clears the held arp");
+    }
+    arp.handle(yaeltexCommand(CommandType::SelectSampleLength, 8));
+    arp.handle(yaeltexCommand(CommandType::ToggleExtraMute));
+    arp.handle(yaeltexCommand(CommandType::SelectFractionalLength, 1));
+    expect(arp.state().selectedSampleLengthBars == 2 && arp.state().sampler.arpBeats == .25,
+           "Extra edits sequencer interval independently");
+    arp.handle(yaeltexCommand(CommandType::TriggerRemixerMode, 8));
+    expect(arp.state().sampler.sequence.size == 1, "Degree appended");
+    const auto resetSeq = mapper.mapMidi({MidiMessageType::ControlChange, 1, 6, 127});
+    if (resetSeq)
+        arp.handle(*resetSeq);
+    expect(arp.state().sampler.sequence.size == 0, "Reset clears sequence");
     LiveLoopingEngine kicks;
     for (const auto* id : {"preset_on_off", "preset_default"}) {
         const auto& widgets = mapper.profile().widgets;
@@ -865,6 +901,10 @@ void checkYaeltexButtons(const MidiMapper& mapper)
                 if (!value && binding.command.type == CommandType::SelectClockDivision) {
                     expect(cmd && cmd->type == CommandType::ReleaseRepeater && cmd->index == binding.command.index,
                            "Repeater release: " + widget.id);
+                    continue;
+                }
+                if (!value && widget.id == "remixer_mode_23") {
+                    expect(cmd && cmd->type == CommandType::ReleaseRandInScale, "Arp stops on release");
                     continue;
                 }
                 expect(cmd.has_value() == (alternating || value != 0), "Incorrect zero handling: " + widget.id);
@@ -1403,11 +1443,11 @@ void expectYaeltexRemixerReferenceLabels(
         "Phaser",
         "III",
         "VII",
-        "",
+        "Reset\nTransp.",
         "",
         "IV",
         "VIII",
-        "MIDI\nSCALE",
+        "Rand in\nSeq",
         "CLEAR",
     };
     static_assert(std::size(modeLabels) == kRemixerModes);

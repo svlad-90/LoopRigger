@@ -226,8 +226,15 @@
 <rect x="1122" y="658" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
 <text x="1146.0" y="677.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">VII</text>
 <rect x="1182" y="658" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
-<text x="1206.0" y="677.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">CLEAR</text>
 <rect x="1242" y="658" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
+<rect x="1062" y="706" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
+<text x="1086.0" y="725.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">IV</text>
+<rect x="1122" y="706" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
+<text x="1146.0" y="725.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">VIII</text>
+<rect x="1182" y="706" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
+<text x="1206.0" y="725.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">Rand</text>
+<rect x="1242" y="706" width="48" height="30" rx="8" fill="#22282d" stroke="#454b4f" stroke-width="2"/>
+<text x="1266.0" y="725.0" text-anchor="middle" fill="#111" font-size="12" font-family="Arial" font-weight="700">CLEAR</text>
 <ellipse cx="1364.0" cy="352.0" rx="22.0" ry="22.0" fill="#20262c" stroke="#9ca4a8" stroke-width="2"/>
 <ellipse cx="1450.0" cy="352.0" rx="22.0" ry="22.0" fill="#20262c" stroke="#9ca4a8" stroke-width="2"/>
 <ellipse cx="1364.0" cy="446.0" rx="22.0" ry="22.0" fill="#20262c" stroke="#9ca4a8" stroke-width="2"/>

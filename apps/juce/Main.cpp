@@ -31,6 +31,7 @@
 
 #include "loop_rigger/audio/DrumPads.h"
 #include "loop_rigger/audio/Repeater.h"
+#include "loop_rigger/audio/RandomScaleArp.h"
 #include "loop_rigger/audio/SamplerDistortion.h"
 #include <algorithm>
 #include <deque>
@@ -582,14 +583,15 @@ private:
             button->setColour(juce::TextButton::textColourOffId, isYaeltex ? juce::Colours::black : juce::Colours::white);
             button->setColour(juce::TextButton::textColourOnId, juce::Colours::white);
             button->onClick = [this, id = widget.id] {
-                if (suffixNumber(id, "mute_") >= 9 || suffixNumber(id, "top_grid_") > 0)
+                if (suffixNumber(id, "mute_") >= 9 || suffixNumber(id, "top_grid_") > 0 || id == "remixer_mode_23")
                     return;
                 dispatch({id, WidgetEventType::Press, 1.0F});
                 releaseClear(id);
                 repaintWidget(id);
             };
             button->onStateChange = [this, id = widget.id, key = button.get(), down = false]() mutable {
-                if ((suffixNumber(id, "mute_") >= 9 || suffixNumber(id, "top_grid_") > 0) && down != key->isDown()) {
+                if ((suffixNumber(id, "mute_") >= 9 || suffixNumber(id, "top_grid_") > 0 || id == "remixer_mode_23")
+                    && down != key->isDown()) {
                     down = key->isDown();
                     dispatch({id, WidgetEventType::Press, down ? 1.0F : 0.0F});
                 }
@@ -1064,7 +1066,7 @@ private:
             dispatch({previousDown.toStdString(), WidgetEventType::Press, 1.0F});
         samplerDragged_ = false;
         releaseClear(previousDown);
-        if (previousDown.startsWith("mute_") || previousDown.startsWith("top_grid_"))
+        if (previousDown.startsWith("mute_") || previousDown.startsWith("top_grid_") || previousDown == "remixer_mode_23")
             dispatch({previousDown.toStdString(), WidgetEventType::Press, 0.0F});
         layoutDownWidget_.clear();
         layoutDragElement_.clear();
@@ -1267,10 +1269,10 @@ private:
             });
         }
         if (const auto length = suffixNumber(id, "sample_length_"); length > 0) {
-            return state.selectedSampleLengthBars * loop_rigger::core::kBeatsPerBar == length;
+            return (state.yaeltex.extraMute ? state.sampler.arpBeats : state.selectedSampleLengthBars * loop_rigger::core::kBeatsPerBar) == length;
         }
         if (const auto fraction = suffixNumber(id, "fraction_"); fraction > 0) {
-            return state.selectedSampleLengthBars == loop_rigger::core::recordingBarsForGrid(fraction - 1);
+            return (state.yaeltex.extraMute ? state.sampler.arpBeats / loop_rigger::core::kBeatsPerBar : state.selectedSampleLengthBars) == loop_rigger::core::recordingBarsForGrid(fraction - 1);
         }
         if (id == "length_extra")
             return state.yaeltex.extraMute;
@@ -1348,6 +1350,8 @@ private:
             return indexMatches(state.centerFx.selectedBank, bank, loop_rigger::core::kCenterFxBanks);
         }
         if (const auto mode = suffixNumber(id, "remixer_mode_"); mode > 0) {
+            if (mode - 1 == loop_rigger::core::kRandInScaleMode)
+                return state.sampler.randomHeld;
             const auto& scale = state.sampler.scale;
             using loop_rigger::core::MinorScale;
             switch (mode - 1) {
@@ -1409,6 +1413,10 @@ private:
         const auto momentaryActive = control.buttonLatched || control.activeUntilMs > juce::Time::getMillisecondCounterHiRes();
 
         if (const auto mode = suffixNumber(id, "remixer_mode_"); mode > 0) {
+            if (mode == 19)
+                return state.sampler.sequence.size ? 13 : 120;
+            if (mode - 1 == loop_rigger::core::kRandInScaleMode)
+                return state.sampler.randomHeld ? 37 : 120;
             if (loop_rigger::core::PadScale::degree(mode - 1) >= 0)
                 return momentaryActive ? 37 : 120;
             if (mode == 6)
@@ -2341,7 +2349,7 @@ private:
         drawYaeltexButtonGrid(graphics, body.getX() + 720, body.getY() + 24, 4, 2, {"4", "2", "1", "1/2", "1/4", "1/8", "1/16", "1/32"});
         drawYaeltexButtonGrid(graphics, body.getX() + 118, body.getY() + 158, 8, 2, {"Mute T1", "Mute T2", "Mute T3", "Mute T4", "Mute L1", "Mute L2", "Mute L3", "Mute L4", "Inv T1", "Inv T2", "Inv T3", "Inv T4", "Inv L1", "Inv L2", "Inv L3", "Inv L4"});
         drawYaeltexButtonGrid(graphics, body.getX() + 622, body.getY() + 312, 6, 2, {"FX1", "FX2", "FX3", "FX4", "FX5", "B1", "FX6", "FX7", "FX8", "FX9", "FX10", "B4"});
-        drawYaeltexButtonGrid(graphics, body.getX() + 1010, body.getY() + 330, 4, 7, {"FRZ", "Drop", "Extra", "REC", "RST", "RST all", "Extra 2", "STOP", "Gate", "Gate all", "Extra 3", "REV", "CTRL", "Min/Maj", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "CLEAR", ""});
+        drawYaeltexButtonGrid(graphics, body.getX() + 1010, body.getY() + 330, 4, 8, {"FRZ", "Drop", "Extra", "REC", "RST", "RST all", "Extra 2", "STOP", "Gate", "Gate all", "Extra 3", "REV", "CTRL", "Min/Maj", "Nat.", "Reverb", "I", "V", "Harm.", "Delay", "II", "VI", "Melod.", "Phaser", "III", "VII", "", "", "IV", "VIII", "Rand", "CLEAR"});
         drawYaeltexButtonGrid(graphics, body.getX() + 622, body.getY() + 636, 8, 2, {"Ani.1", "Ani.2", "Ani.3", "Ani.4", "Ani.5", "Ani.6", "Ani.7", "Ani.8", "On/off", "Default", "Pr.1", "Pr.2", "Pr.3", "Pr.4", "Pr.5", "Pr.6"});
 
         for (int i = 0; i < 4; ++i) {
@@ -2758,6 +2766,8 @@ private:
         case CommandType::ToggleExtraMute:
         case CommandType::ReleaseHeldMutes:
             repaintWidget("length_extra");
+            repaintIds({"sample_length_1", "sample_length_2", "sample_length_4", "sample_length_8", "sample_length_16", "sample_length_32", "sample_length_64", "sample_length_128"});
+            repaintNumberedIds("fraction_", 1, 6);
             repaintNumberedIds("mute_", 1, 8);
             repaintSelectedTrackControls();
             repaintNumberedIds("vol_pan_l", 1, loop_rigger::core::kLoopers);
@@ -2814,6 +2824,7 @@ private:
         case CommandType::SelectCenterFxBank:
             repaintNumberedIds("center_fx_bank_", 1, loop_rigger::core::kCenterFxBanks);
             return;
+        case CommandType::ReleaseRandInScale:
         case CommandType::TriggerRemixerMode:
             repaintNumberedIds("remixer_mode_", 1, loop_rigger::core::kRemixerModes);
             return;
@@ -3674,6 +3685,7 @@ private:
 
     void releaseHeldMutes()
     {
+        engine_.handle({loop_rigger::core::ControllerId::Yaeltex, loop_rigger::core::CommandType::ReleaseRandInScale});
         if (engine_.state().yaeltex.selectedClockDivision >= 0)
             engine_.handle({loop_rigger::core::ControllerId::Yaeltex, loop_rigger::core::CommandType::DropRepeater});
         engine_.handle({loop_rigger::core::ControllerId::Yaeltex,
@@ -3845,7 +3857,7 @@ private:
         }
     }
 
-    static constexpr std::array<int, 14> scaleCCs_{156, 157, 116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133};
+    static constexpr std::array<int, 16> scaleCCs_{134, 156, 157, 116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133, 135};
     std::array<int, scaleCCs_.size()> scaleLedSent_{};
     std::size_t scaleSync_ = 0;
 
@@ -4771,6 +4783,9 @@ private:
         previousRepeatSlot_ = state.repeaterSlot;
         previousDivision_ = state.repeaterDivision;
         repeater_.synchronize(state, firstBeat);
+        const auto arpActive = randomArp_.synchronize(state, firstBeat);
+        if (!arpActive)
+            pads_.releaseArp();
         audioRepeatOffset_.store(static_cast<int>(std::floor(repeater_.markerOffset(firstBeat - gridStart) * 32.0 + 1.0e-7))
                                  % (128 / std::max(1, loop_rigger::audio::Repeater::hitsPerBar(state.repeaterDivision))));
         pads_.setPitch(state.samplerPitch, state.samplerPitchMix);
@@ -4787,6 +4802,10 @@ private:
             if (const int hit = repeater_.triggerAt(beat, beatsPerSample); hit >= 0) {
                 pads_.triggerRepeat(static_cast<std::size_t>(hit), state.repeaterBank);
                 audioLastHit_.store(static_cast<int>(std::fmod(gridBeat * 32.0 + 1.0e-7, 128.0)));
+            }
+            if (arpActive) {
+                if (const auto offset = randomArp_.next(beat, state); offset >= 0)
+                    pads_.triggerArp(state.scalePad, state.scaleBank, offset);
             }
             const auto raw = pads_.next(state.repeaterGain);
             const auto instrument = state.mixPad(padDistortion_.process(raw, state.samplerDrive, state.samplerMix));
@@ -5035,6 +5054,13 @@ private:
         result.repeaterSlot = state.yaeltex.repeaterSlot;
         result.repeaterBank = state.yaeltex.repeaterBank;
         result.repeatAnchorGeneration = state.yaeltex.repeatAnchorGeneration;
+        result.randomHeld = state.sampler.randomHeld;
+        result.randomGeneration = state.sampler.randomGeneration;
+        result.scalePad = state.sampler.activePad;
+        result.scaleBank = state.sampler.activeBank;
+        result.padScale = state.sampler.scale;
+        result.arpBeats = state.sampler.arpBeats;
+        result.sequence = state.sampler.sequence;
         result.repeaterGain = state.yaeltex.topFxParameters[0];
         result.selectedLooper = state.selectedLooper;
         result.sidechain = state.sidechain;
@@ -5246,6 +5272,7 @@ private:
     int lastAudioBlockSamples_ = 0;
     int telemetryPublishAccumulator_ = 0;
     loop_rigger::audio::DrumPads pads_;
+    loop_rigger::audio::RandomScaleArp randomArp_;
     loop_rigger::audio::Repeater repeater_;
     int previousRepeatSlot_ = -1, previousDivision_ = -1;
     loop_rigger::audio::SamplerDistortion padDistortion_;

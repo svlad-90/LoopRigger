@@ -1049,7 +1049,7 @@
     },
     {
       "id": "remixer_mode_19",
-      "label": "",
+      "label": "Reset\nTransp.",
       "type": "button",
       "group": "remixer_mode",
       "row": 4,
@@ -1081,7 +1081,7 @@
     },
     {
       "id": "remixer_mode_23",
-      "label": "MIDI\nSCALE",
+      "label": "Rand in\nSeq",
       "type": "button",
       "group": "remixer_mode",
       "row": 5,
@@ -3149,8 +3149,8 @@
       },
       "midi": {
         "type": "control_change",
-        "channel": 0,
-        "number": 122
+        "channel": 1,
+        "number": 6
       }
     },
     {
@@ -3197,8 +3197,8 @@
       },
       "midi": {
         "type": "control_change",
-        "channel": 0,
-        "number": 126
+        "channel": 1,
+        "number": 7
       }
     },
     {

@@ -1997,7 +1997,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "",
+      "label": "Reset\nTransp.",
       "bounds": {
         "x": 1161,
         "y": 692,
@@ -2057,7 +2057,7 @@
       "role": "widget",
       "shape": "round_rect",
       "variant": "interactive_button",
-      "label": "MIDI\nSCALE",
+      "label": "Rand in\nSeq",
       "bounds": {
         "x": 1161,
         "y": 740,

@@ -63,6 +63,13 @@ inline StereoFrame resampleFrame(core::ResampleMode mode, const TrackAudioState&
 }
 
 struct RealtimeAudioState {
+    core::ScaleSequence sequence;
+    bool randomHeld = false;
+    unsigned randomGeneration = 0;
+    int scalePad = -1;
+    int scaleBank = 0;
+    core::PadScale padScale;
+    double arpBeats = 1;
     core::SidechainSettings sidechain;
     int selectedLooper = 0;
     int repeaterDivision = -1;

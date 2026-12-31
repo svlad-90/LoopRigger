@@ -106,6 +106,8 @@ public:
             }
         }
         voices_.fill({});
+        arpGain_ = 0;
+        arpFade_ = std::exp(-1.0 / (.0006 * rate));
         smoothing_ = 1.0 - std::exp(-1.0 / (0.003 * rate));
         playing_ = false;
     }
@@ -117,6 +119,18 @@ public:
         const auto source = bank * padCount + pad;
         voices_[source] = {source, 0, 0, std::exp2(std::clamp(semitones, 0, 12) / 12.0)};
     }
+
+    void triggerArp(std::size_t pad, std::size_t bank, int semitones) noexcept
+    {
+        if (pad >= padCount || bank >= bankCount)
+            return;
+        const auto source = bank * padCount + pad;
+        voices_[soundCount] = {source, 0, 0, std::exp2(std::clamp(semitones, 0, 12) / 12.0)};
+        arpGain_ = 1;
+        releasing_ = false;
+    }
+
+    void releaseArp() noexcept { releasing_ = true; }
 
     void triggerRepeat(std::size_t pad, std::size_t bank = 0) noexcept
     {
@@ -141,12 +155,20 @@ public:
         mix_ += alpha * (targetMix_ - mix_);
         float dry = 0, wet = 0;
         playing_ = false;
+        if (releasing_ && arpGain_ > 0) {
+            arpGain_ *= arpFade_;
+            if (arpGain_ < .0001F) {
+                voices_[soundCount] = {};
+                arpGain_ = 0;
+            }
+        }
         for (auto& voice : voices_) {
             const auto i = voice.source;
             if (i >= sounds_.size())
                 continue;
             const auto& sound = sounds_[i];
-            const auto level = &voice == &voices_.back() ? repeatLevel : 1.0F;
+            const auto level = &voice == &voices_.back() ? repeatLevel
+                : &voice == &voices_[soundCount] ? static_cast<float>(arpGain_) : 1.0F;
             // Scale transposition precedes the pitch effect, including its dry path.
             const auto advance = [&](double& cursor, double speed) {
                 if (cursor >= sound.size())
@@ -185,7 +207,9 @@ private:
     };
     std::array<std::vector<float>, soundCount> sounds_;
     std::array<std::vector<float>, soundCount> lowpass_;
-    std::array<Voice, soundCount + 1> voices_{};
+    std::array<Voice, soundCount + 2> voices_{};
+    double arpGain_ = 0, arpFade_ = 0;
+    bool releasing_ = false;
     double smoothing_ = 1, rate_ = 1, targetRate_ = 1, mix_ = 1, targetMix_ = 1;
     bool playing_ = false;
 };
