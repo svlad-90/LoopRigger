@@ -732,9 +732,8 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     const char* presetSlotLabels[] = {"On/Off", "Default", "Pr.1", "Pr.2", "Pr.3", "Pr.4", "Pr.5", "Pr.6"};
     for (int slot = 0; slot < 8; ++slot) {
         profile.widgets.push_back(button(presetSlotIds[slot], presetSlotLabels[slot], "preset_slot", 0, slot));
-        profile.bindings.push_back(slot < 2
-            ? widgetBinding(presetSlotIds[slot], CommandType::TriggerPresetSlot, slot)
-            : midiBinding(presetSlotIds[slot], MidiMessageType::ControlChange, 1, 28 + slot, CommandType::TriggerPresetSlot, slot));
+        profile.bindings.push_back(midiBinding(presetSlotIds[slot], MidiMessageType::ControlChange,
+                                               1, 28 + slot, CommandType::TriggerPresetSlot, slot));
     }
 
     for (int track = 0; track < 4; ++track) {
@@ -748,6 +747,7 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             track,
             InputTarget::Mic,
             true));
+        profile.bindings.back().triggerOnNonZero = false;
 
         profile.widgets.push_back(knob("sidechain_decay_t" + std::to_string(track + 1), "Sidechain Dec/Ten T" + std::to_string(track + 1), "sidechain_parameter", 1, track));
         profile.bindings.push_back(midiBinding(
@@ -759,10 +759,15 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
             4 + track,
             InputTarget::Mic,
             true));
+        profile.bindings.back().triggerOnNonZero = false;
+        auto tension = profile.bindings.back();
+        tension.midi->channel = 2;
+        tension.command.index = 8 + track;
+        profile.bindings.push_back(tension);
     }
 
     profile.widgets.push_back(button("bottom_record", "Record", "bottom_record", 0, 0));
-    profile.bindings.push_back(widgetBinding("bottom_record", CommandType::StopResampling));
+    profile.bindings.push_back(widgetBinding("bottom_record", CommandType::ToggleOverdub));
 
     profile.widgets.push_back(button("bottom_extra_clear_l", "Extra/Clear L", "bottom_extra_clear", 0, 0));
     profile.bindings.push_back(widgetBinding("bottom_extra_clear_l", CommandType::ResetLooper));
@@ -875,7 +880,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
     setFeedbackRange(profile, "record_t", 4, 1, 8, FeedbackRole::TrackRecord, redPalette);
     setFeedbackRange(profile, "clear_t", 4, 1, 12, FeedbackRole::Momentary, redPalette);
     setFeedbackRange(profile, "select_t", 4, 1, 16, FeedbackRole::Selection, selectedPalette);
-    addMidiBindingIfMissing(profile, "bottom_record", 1, 36, CommandType::StopResampling);
+    addMidiBindingIfMissing(profile, "bottom_record", 1, 36, CommandType::ToggleOverdub);
     addMidiBindingIfMissing(profile, "resample_selected", 1, 37, CommandType::StartResampleSelectedLooper);
     addMidiBindingIfMissing(profile, "resample_all", 1, 38, CommandType::StartResampleAllLoopers);
     setFeedback(profile, "bottom_record", 1, 36, FeedbackRole::Selection, selectedPalette);

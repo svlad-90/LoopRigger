@@ -74,6 +74,7 @@ enum class CommandType {
     StartResampleSelectedLooper,
     StartResampleAllLoopers,
     StopResampling,
+    ToggleOverdub,
     ResetLooper,
     ResetAll
 };

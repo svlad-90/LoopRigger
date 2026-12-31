@@ -72,6 +72,9 @@ struct TrackStorage {
     LoopTape prepared;
     std::atomic<PreparedState> preparedState{PreparedState::Free};
     bool acceptingRecording = false;
+    bool overdub = false;
+    double previousWriteCell = -1;
+    StereoFrame beforeWrite{};
 };
 
 bool takePreparedTape(TrackStorage& storage, double lengthBars) noexcept
@@ -113,7 +116,8 @@ StereoFrame writeTapeSample(
     double speed,
     StereoFrame input,
     float inputGain,
-    StereoFrame monitoredInstrument = {}) noexcept
+    StereoFrame monitoredInstrument = {},
+    bool overdub = false) noexcept
 {
     if (tape.lengthSamples <= 0) {
         return {input.left * inputGain, input.right * inputGain};
@@ -124,8 +128,9 @@ StereoFrame writeTapeSample(
     const auto end = std::ceil(sourceSample + speed);
     for (auto i = std::ceil(sourceSample); i < end; ++i) {
         const auto position = static_cast<std::size_t>(tapePosition(tape, i));
-        tape.left[position] = clampSample(left + monitoredInstrument.left);
-        tape.right[position] = clampSample(right + monitoredInstrument.right);
+        const bool mix = overdub && tape.written[position];
+        tape.left[position] = clampSample((mix ? tape.left[position] : 0.0F) + left + monitoredInstrument.left);
+        tape.right[position] = clampSample((mix ? tape.right[position] : 0.0F) + right + monitoredInstrument.right);
         if (!tape.written[position]) {
             tape.written[position] = true;
             ++tape.recordedSamples;
@@ -301,6 +306,12 @@ void LoopTapeEngine::synchronize(
                 const auto canReuseTape = tape.hasAudio
                     && tape.lengthBars == trackState.sampleLengthBars
                     && tape.lengthSamples > 0;
+                // Latch the mode for the take: wrapping a fresh recording is still destructive.
+                if (startedRecording) {
+                    storage.previousWriteCell = -1;
+                    storage.overdub = trackState.overdub && previous == core::TrackState::Playing
+                        && current == core::TrackState::Recording && canReuseTape;
+                }
                 if (!storage.acceptingRecording && canReuseTape) {
                     storage.acceptingRecording = true;
                     discardPreparedTape(storage);
@@ -354,24 +365,39 @@ StereoFrame LoopTapeEngine::processTrackSample(
     }
 
     const auto source = std::max(0.0, impl_->position(absoluteSample) / tape.recordedBpm);
-    if (isRecording(trackState.state)) {
+    if (isRecording(trackState.state) && !storage.overdub) {
         return writeTapeSample(tape, source, impl_->bpm / tape.recordedBpm, input, inputGain, monitoredInstrument);
     }
-    if (trackState.state != core::TrackState::Playing || !tape.hasAudio) {
+    if ((trackState.state != core::TrackState::Playing && !isRecording(trackState.state)) || !tape.hasAudio) {
         return {};
     }
     const auto base = std::floor(source);
     const auto a = tapePosition(tape, base);
-    if (source == base)
-        return tape.written[a] ? StereoFrame{tape.left[a], tape.right[a]} : StereoFrame{};
     const auto b = tapePosition(tape, base + 1);
     const auto blend = static_cast<float>(source - base);
-    const auto read = [&](const auto& channel) {
-        const auto first = tape.written[a] ? channel[a] : 0.0F;
-        const auto second = tape.written[b] ? channel[b] : 0.0F;
-        return first + blend * (second - first);
+    const auto read = [&](int position) {
+        return tape.written[position] ? StereoFrame{tape.left[position], tape.right[position]} : StereoFrame{};
     };
-    return {read(tape.left), read(tape.right)};
+    // At fractional speed interpolation still needs the cell we just overwrote.
+    // Use the unwrapped index so the new audio is heard on the next lap.
+    const bool layering = trackState.state == core::TrackState::Recording;
+    const auto first = layering && storage.previousWriteCell == base ? storage.beforeWrite : read(a);
+    const auto second = read(b);
+    StereoFrame result{first.left + blend * (second.left - first.left),
+                       first.right + blend * (second.right - first.right)};
+    if (layering) {
+        const auto speed = impl_->bpm / tape.recordedBpm;
+        const auto last = std::ceil(source + speed) - 1;
+        if (last >= std::ceil(source)) {
+            storage.previousWriteCell = last;
+            storage.beforeWrite = read(tapePosition(tape, last));
+        }
+        const auto live = writeTapeSample(tape, source, speed,
+                                          input, inputGain, monitoredInstrument, true);
+        result.left += live.left;
+        result.right += live.right;
+    }
+    return result;
 }
 
 double LoopTapeEngine::transportBeats(int sample, double sampleRate) const noexcept

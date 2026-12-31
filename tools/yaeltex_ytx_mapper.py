@@ -93,6 +93,7 @@ def mappings() -> list[HardwareMapping]:
         encoder(f"vol_pan_l{index + 1}", "set_looper_pan", 24 + index, "switch_config")
         encoder(f"sidechain_stash_t{index + 1}", "set_sidechain_parameter", 20 + index)
         encoder(f"sidechain_decay_t{index + 1}", "set_sidechain_parameter", 28 + index)
+        encoder(f"sidechain_decay_t{index + 1}", "set_sidechain_parameter", 28 + index, "switch_config")
 
     for offset, length in enumerate((1, 2, 4, 8, 16, 32, 64, 128)):
         digital(f"sample_length_{length}", "select_sample_length", 0, 72 + offset)
@@ -105,6 +106,8 @@ def mappings() -> list[HardwareMapping]:
         digital(f"animation_{offset + 1}", "trigger_animation_slot", 1, 20 + offset)
         digital(f"sampler_slot_{offset + 1}", "trigger_sampler_slot", 1, 40 + offset)
 
+    digital("preset_on_off", "trigger_preset_slot", 1, 28)
+    digital("preset_default", "trigger_preset_slot", 1, 29)
     for offset in range(6):
         digital(f"preset_pr{offset + 1}", "trigger_preset_slot", 1, 30 + offset)
 
@@ -245,6 +248,10 @@ def profile_bindings(profile: dict[str, Any]) -> dict[tuple[str, str], list[dict
 def binding_for(mapping: HardwareMapping, bindings: dict[tuple[str, str], list[dict[str, Any]]]) -> dict[str, Any] | None:
     candidates = bindings.get((mapping.widget_id, mapping.command_type), [])
     if len(candidates) > 1 and mapping.kind == "encoder":
+        if mapping.command_type == "set_sidechain_parameter":
+            # Decay and Tension are both continuous, not a reset on press.
+            second = mapping.config_key == "switch_config"
+            return next((b for b in candidates if (b["command"]["index"] >= 8) == second), None)
         event = "change" if mapping.config_key == "rotary_config" else "press"
         candidates = [b for b in candidates if b.get("widgetEventType", "press") == event]
     if not candidates:

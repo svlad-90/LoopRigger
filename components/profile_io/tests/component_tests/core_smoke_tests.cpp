@@ -254,7 +254,12 @@ void testSampleLengthSelectionDoesNotResizeRecordedTracks()
     engine.handle(yaeltexCommand(CommandType::SelectSampleLength, 2));
     auto state = engine.state();
     expect(state.selectedSampleLengthBars == 0.5, "Two beats should select half a bar");
+    expect(!engine.state().overdubEnabled, "Default mode replaces tape");
+    engine.handle(yaeltexCommand(CommandType::ToggleOverdub));
     expect(state.loopers[0].tracks[0].sampleLengthBars == 1, "Changing length must preserve the recorded bar");
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
+    expect(engine.state().loopers[0].tracks[0].sampleLengthBars == 1, "Overdub keeps original tape length");
+    engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
 
     engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
     engine.handle(yaeltexCommand(CommandType::ToggleTrackRecording, 0));
@@ -336,7 +341,6 @@ void testYaeltexPerformanceCommands()
     engine.handle(yaeltexCommand(CommandType::TriggerRemixerMode, 18));
     engine.handle(yaeltexCommand(CommandType::TriggerAnimationSlot, 3));
     engine.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 6));
-    engine.handle(yaeltexCommand(CommandType::SetSidechainParameter, 7, 0.25F));
 
     const auto& state = engine.state();
     expect(state.transport.playing, "transport should be playing");
@@ -362,7 +366,9 @@ void testYaeltexPerformanceCommands()
     expect(state.yaeltex.selectedRemixerMode == 18, "remixer mode command should store selected mode");
     expect(state.yaeltex.selectedAnimationSlot == 3, "animation command should store selected slot");
     expect(state.yaeltex.selectedPresetSlot == 6, "preset command should store selected slot");
-    expect(state.yaeltex.sidechainParameters[7] == 0.25F, "sidechain parameter should store value");
+    engine.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+    engine.handle(yaeltexCommand(CommandType::SetSidechainParameter, 7, 0.25F));
+    expect(state.sidechain.decay[3] == 0.25F, "Decay belongs to the L1 source");
 }
 
 void testKaossPadMapping()
@@ -510,6 +516,106 @@ void checkMasterRows(const MidiMapper& mapper)
 
 void checkYaeltexButtons(const MidiMapper& mapper)
 {
+    LiveLoopingEngine kicks;
+    for (const auto* id : {"preset_on_off", "preset_default"}) {
+        const auto& widgets = mapper.profile().widgets;
+        const auto it = std::find_if(widgets.begin(), widgets.end(), [&](const auto& w) { return w.id == id; });
+        const int cc = std::string(id) == "preset_on_off" ? 28 : 29;
+        expect(it != widgets.end() && it->feedback && it->feedback->midi.channel == 1
+               && it->feedback->midi.number == cc && it->feedback->midi.type == MidiMessageType::ControlChange,
+               "Sidechain LEDs must use physical ch2 CC28/29");
+    }
+    const auto onOff = mapper.mapMidi({MidiMessageType::ControlChange, 1, 28, 127});
+    const auto monitor = mapper.mapMidi({MidiMessageType::ControlChange, 1, 29, 127});
+    expect(onOff && monitor && !mapper.mapMidi({MidiMessageType::ControlChange, 1, 28, 0})
+           && !mapper.mapMidi({MidiMessageType::ControlChange, 1, 29, 0}), "Sidechain buttons respond only to presses");
+    if (onOff && monitor) {
+        LiveLoopingEngine pads;
+        const auto& state = pads.state();
+        pads.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 4));
+        pads.handle(*onOff);
+        pads.handle(*monitor);
+        expect(!state.sidechain.enabled[0] && !state.sidechain.monitorPads, "L1 remains the dry source");
+        pads.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+        pads.handle(*monitor);
+        pads.handle(*onOff);
+        expect(state.sidechain.monitorPads && !state.sidechain.enabled[1] && state.sidechain.enabled[2],
+               "Default arms monitoring and On/Off bypasses L2 alone");
+        pads.handle(yaeltexCommand(CommandType::SelectLooper, 0));
+        pads.handle(*monitor);
+        expect(state.sidechain.monitorPads, "L1 cannot disarm monitoring for other loopers");
+        pads.handle(yaeltexCommand(CommandType::SelectLooper, 2));
+        expect(state.sidechain.monitorPads && state.sampler.bank == 2 && state.yaeltex.selectedPresetSlot == 4,
+               "Monitoring follows selection without changing the sound bank");
+        pads.handle(*monitor);
+        expect(!state.sidechain.monitorPads && !state.sidechain.enabled[1], "Monitor and looper switches are independent");
+    }
+    const auto pr3 = mapper.mapMidi({MidiMessageType::ControlChange, 1, 32, 127});
+    expect(pr3.has_value(), "Pr.3 is bound");
+    if (pr3)
+        kicks.handle(*pr3);
+    kicks.handle(yaeltexCommand(CommandType::SelectClockDivision, 2));
+    for (int pad = 0; pad < 8; ++pad) {
+        kicks.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, pad));
+        const auto& slot = kicks.state().sampler.slots[pad];
+        expect(slot.loaded && slot.triggerBank == 2 && slot.triggerCount == 1, "Pr.3 has eight playable kicks");
+    }
+    kicks.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 2));
+    expect(kicks.state().yaeltex.repeaterBank == 2 && kicks.state().yaeltex.repeaterSlot == 0,
+           "Leaving Pr.3 keeps the first kick repeating");
+    LiveLoopingEngine sc;
+    const auto& settings = sc.state().sidechain;
+    for (int i = 0; i < 4; ++i) {
+        expect(settings.depth[0][i] == 0 && settings.depth[1][i] == .1F
+               && settings.decay[i] == .6F && settings.tension[i] == .8F, "FL sidechain defaults");
+        const auto turn = [&](int channel, int cc, int value) {
+            const auto mapped = mapper.mapMidi({MidiMessageType::ControlChange, channel, cc, value});
+            expect(mapped && mapped->type == CommandType::SetSidechainParameter, "Sidechain encoder binding");
+            if (mapped)
+                sc.handle(*mapped);
+        };
+        sc.handle(yaeltexCommand(CommandType::SelectLooper, 0));
+        turn(0, 20 + i, 127);
+        turn(0, 28 + i, 0);
+        turn(2, 28 + i, 127);
+        expect(settings.depth[0][i] == 0 && settings.decay[i] == .6F && settings.tension[i] == .8F,
+               "L1 ignores depth, decay and tension encoders");
+        sc.handle(yaeltexCommand(CommandType::SelectLooper, 1));
+        turn(0, 20 + i, 127);
+        turn(0, 28 + i, 0);
+        turn(2, 28 + i, 127);
+        sc.handle(yaeltexCommand(CommandType::SelectLooper, 2));
+        turn(0, 20 + i, 0);
+        expect(settings.depth[1][i] == 1 && settings.depth[2][i] == 0 && settings.depth[3][i] == .1F,
+               "Depth including zero is local to the destination");
+        expect(settings.decay[i] == 0 && settings.tension[i] == 1, "Sources share envelope settings");
+        turn(2, 28 + i, 0);
+        expect(settings.tension[i] == 0, "Shifted tension accepts zero");
+    }
+    for (const int mode : {37, 38}) {
+        LiveLoopingEngine bounce;
+        const auto cc = [&](int number, int value) {
+            const auto cmd = mapper.mapMidi({MidiMessageType::ControlChange, 1, number, value});
+            if (cmd)
+                bounce.handle(*cmd);
+        };
+        for (int i = 0; i < 2; ++i) {
+            cc(8 + i, 127);
+            cc(8 + i, 0);
+            cc(16 + i, 127);
+        }
+        cc(mode, 127);
+        cc(mode, 0);
+        expect(bounce.recordingTarget(3) == 3, "L1 T1+T2 can bounce to empty T4");
+        cc(11, 0);
+        const auto& tracks = bounce.state().loopers[0].tracks;
+        expect(tracks[3].state == TrackState::Resampling && tracks[0].resampleSource && tracks[1].resampleSource,
+               "Record T4 starts bounce on the zero edge with both sources");
+        cc(11, 127);
+        expect(tracks[3].state == TrackState::Playing && bounce.state().resampleMode == ResampleMode::Off,
+               "Second T4 strike closes the bounce");
+    }
+
     LiveLoopingEngine repeater;
     auto key = [&](int channel, int cc, int value) {
         const auto action = mapper.mapMidi({MidiMessageType::ControlChange, channel, cc, value});
@@ -691,9 +797,12 @@ void checkYaeltexButtons(const MidiMapper& mapper)
     expect(fresh.recordingTarget(-2) == -1 && fresh.recordingTarget(loop_rigger::core::kTracksPerLooper) == -1,
            "Reject invalid indices without throwing");
     if (record && hardware) {
-        expect(record->type == CommandType::StopResampling && hardware->type == CommandType::StopResampling,
-               "Bottom Record only selects ordinary recording");
+        expect(record->type == CommandType::ToggleOverdub && hardware->type == CommandType::ToggleOverdub,
+               "Bottom Record switches write mode");
         fresh.handle(*record);
+        expect(fresh.state().overdubEnabled, "Record enables overdub");
+        fresh.handle(*hardware);
+        expect(!fresh.state().overdubEnabled, "Next press restores replacement");
         expect(fresh.state().loopers[0].tracks[0].state == TrackState::Empty && !fresh.state().transport.playing,
                "Bottom Record must not start a take");
         fresh.handle(yaeltexCommand(CommandType::StartResampleAllLoopers));
@@ -779,7 +888,7 @@ void checkYaeltexButtons(const MidiMapper& mapper)
         expect(key != widgets.end() && key->feedback && key->feedback->midi.channel == channel
                && key->feedback->midi.number == numbers[i], "Scale LED matches physical key");
     }
-    expect(addresses.size() == 125, "Yaeltex button count: " + std::to_string(addresses.size()));
+    expect(addresses.size() == 127, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()
@@ -913,7 +1022,7 @@ void testYaeltexMapping()
 
     const auto mappedBottomRecord = mapper.mapWidget({"bottom_record", WidgetEventType::Press, 1.0F});
     expect(mappedBottomRecord.has_value(), "Yaeltex bottom record widget should map to a command");
-    expect(mappedBottomRecord->type == CommandType::StopResampling, "Bottom Record selects normal mode");
+    expect(mappedBottomRecord->type == CommandType::ToggleOverdub, "Bottom Record chooses write mode");
 
     const auto mappedBottomClear = mapper.mapWidget({"bottom_extra_clear_l", WidgetEventType::Press, 1.0F});
     expect(mappedBottomClear.has_value(), "Yaeltex bottom Extra/Clear L widget should map to a command");

@@ -58,12 +58,29 @@ public:
             sounds_[13][i] = bass(4, std::sin(phase + 1.6 * decay(7) * tone(165)));
             sounds_[14][i] = bass(3, .65 * tone(55) + .35 * tone(55.9));
             sounds_[15][i] = bass(5, std::tanh(2 * std::sin(phase + 1.2 * (1 - decay(55)))));
+            // Pr.3: integrate an exponentially falling pitch for each kick body.
+            const auto kick = [&](double hz, double drop, double sweep, double fade,
+                                  double drive, double attack) {
+                const auto cycles = hz * t + drop / sweep * (1 - decay(sweep));
+                const auto body = std::sin(6.28318530718 * cycles);
+                const auto transient = attack * decay(270) * (.7 * high + .3 * tone(2100));
+                return static_cast<float>(gain * (decay(fade) * std::tanh(drive * body) + transient));
+            };
+            sounds_[16][i] = kick(76, 110, 75, 24, 1.2, .14); // Tight
+            sounds_[17][i] = kick(62, 65, 36, 15, 1.6, .08) + gain * .24 * decay(37) * tone(131); // Dusty
+            sounds_[18][i] = kick(57, 98, 56, 13, 1, .34) + gain * .28 * decay(28) * tone(168); // Acoustic
+            sounds_[19][i] = kick(43, 82, 58, 4, 1.1, .03); // Sub
+            sounds_[20][i] = kick(53, 165, 52, 9, 1.9, .45); // Punch
+            sounds_[21][i] = kick(50, 145, 39, 7, 4.5, .15); // Driven
+            sounds_[22][i] = kick(58, 420, 120, 17, 1.35, .08); // Snap
+            sounds_[23][i] = kick(47, 105, 30, 8, 3, .6) + gain * .36 * noise * decay(26); // Industrial
         }
         // Separate bank targets: sustain needs more weight than bright transients.
         // Limit the boost on short percussion to leave room for their peaks.
         constexpr std::array<float, soundCount> trims{
             1.105F, .778F, 1.98F, .973F, 1.13F, 1.66F, 1.083F, 1.82F,
-            1.041F, 1.026F, .863F, .703F, .931F, 1.036F, 1.163F, 1.138F
+            1.041F, 1.026F, .863F, .703F, .931F, 1.036F, 1.163F, 1.138F,
+            1.818F, 1.254F, 1.369F, 1.092F, .987F, .748F, 1.487F, .819F
         };
         for (std::size_t source = 0; source < soundCount; ++source)
             for (auto& sample : sounds_[source])
@@ -158,7 +175,7 @@ public:
 
 private:
     static constexpr std::size_t padCount = 8;
-    static constexpr std::size_t bankCount = 2;
+    static constexpr std::size_t bankCount = 3;
     static constexpr std::size_t soundCount = padCount * bankCount;
     struct Voice {
         std::size_t source = soundCount;

@@ -1,4 +1,5 @@
 #include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/LooperSidechain.h"
 #include "loop_rigger/audio/Repeater.h"
 #include "loop_rigger/audio/DrumPads.h"
 #include "loop_rigger/audio/SamplerDistortion.h"
@@ -73,7 +74,210 @@ bool near(float actual, float expected)
     return std::abs(actual - expected) < 0.0001F;
 }
 
-void testRecordPlaybackAndOverwrite()
+void testLooperSidechain()
+{
+    using namespace loop_rigger::audio;
+    expect(LooperSidechain::defaultEnabled, "Sidechain starts enabled");
+    RealtimeTelemetry::Reduction reading;
+    expect(reading.reductionDb() == 0, "Empty destination shows no reduction");
+    reading.add(1, -1, .5F, -.5F);
+    expect(std::abs(reading.reductionDb() - 6.0206F) < .001F, "Half amplitude displays 6 dB reduction");
+    LooperSidechain duck;
+    for (const int rate : {44100, 48000, 96000}) {
+        duck.prepare(rate);
+        const auto tone = [rate](int i, int hz) {
+            return .25F * static_cast<float>(std::sin(6.28318530718 * hz * i / rate));
+        };
+        double low = 0, mid = 0, high = 0, reference = 0;
+        for (int i = 0; i < rate; ++i) {
+            const auto bass = tone(i, 50);
+            const auto body = tone(i, 800);
+            const auto hat = tone(i, 6400);
+            LooperSidechain::Keys keys{};
+            if (i < rate / 3) {
+                keys[0].right = bass;
+                keys[1].right = body;
+            }
+            duck.detect(keys);
+            expect(duck.process(0, 0, {bass, body}).left == bass, "Key remains dry");
+            const auto l2 = duck.process(1, 0, {bass, bass});
+            const auto l3 = duck.process(2, 0, {body, 0});
+            const auto l4 = duck.process(3, 0, {hat, bass});
+            expect(l2.left == l2.right && l2.left == l4.right, "Stereo linked across target loopers");
+            if (i > rate / 6 && i < rate / 3) {
+                low += l2.left * l2.left;
+                mid += l3.left * l3.left;
+                high += l4.left * l4.left;
+                reference += bass * bass;
+            }
+            if (i > rate * .95)
+                expect(std::abs(l2.left - bass) < .002F, "Gain recovers after key stops");
+        }
+        expect(low < reference * .75 && mid < reference * .75, "Two simultaneous key peaks duck both bands");
+        expect(high > reference * .95 && high < reference * 1.05, "Unrelated highs stay clear");
+        duck.reset();
+        double hatEnergy = 0, dryEnergy = 0;
+        for (int i = 0; i < rate / 4; ++i) {
+            const auto hat = tone(i, 6400);
+            LooperSidechain::Keys keys{};
+            keys[3].left = hat;
+            duck.detect(keys);
+            const auto out = duck.process(3, 1, {hat, tone(i, 50)});
+            if (i > rate / 8) {
+                hatEnergy += out.left * out.left;
+                dryEnergy += hat * hat;
+                expect(std::abs(out.right - tone(i, 50)) < .002F, "Treble leaves distant bass alone");
+            }
+        }
+        expect(hatEnergy < dryEnergy * .75, "Hat ducks matching treble");
+        duck.detect({});
+        duck.detect({});
+        const auto resumed = duck.process(3, 1, {});
+        expect(resumed.left == 0 && resumed.right == 0, "Muted tracks cannot leak old filter history");
+        duck.reset();
+        duck.detect({});
+        expect(duck.process(1, 0, {.5F, -.5F}).left == .5F, "Silent key preserves unity");
+    }
+    // Measure real before/after energy, not the sidechain control envelope.
+    duck.prepare(48000);
+    loop_rigger::core::SidechainSettings loud;
+    loud.depth[1] = {.7F, 0, 0, 0};
+    duck.configure(loud);
+    RealtimeTelemetry meter;
+    for (int i = 0; i < 24000; ++i) {
+        const auto x = .25F * static_cast<float>(std::sin(6.28318530718 * 50 * i / 48000));
+        LooperSidechain::Keys keys{};
+        keys[0].left = x;
+        duck.detect(keys);
+        const auto output = duck.process(1, 0, {x, x});
+        if (i >= 12000)
+            meter.sidechainEnergy[0].add(x, x, output.left, output.right);
+    }
+    const auto& measured = meter.sidechainEnergy[0];
+    expect(measured.dry > 0 && measured.wet < measured.dry * .16 && measured.wet > measured.dry * .01,
+           "End of spectral range attenuates matched bass by 8-20 dB");
+
+    // At full travel, a short bass hit should duck even a distant high tone.
+    for (const int rate : {44100, 48000, 96000}) {
+        duck.prepare(rate);
+        loud.depth[1] = {1, 0, 0, 0};
+        loud.depth[2].fill(0);
+        loud.depth[3] = {.1F, 0, 0, 0};
+        loud.decay[0] = loud.tension[0] = 1.F;
+        duck.configure(loud);
+        RealtimeTelemetry::Reduction dip{}, hold{}, tail{}, distant{};
+        for (int i = 0; i < rate; ++i) {
+            const auto time = static_cast<double>(i) / rate;
+            LooperSidechain::Keys keys{};
+            if (time >= .1 && time < .18)
+                keys[0].right = .35F * static_cast<float>(std::sin(6.28318530718 * 55 * time));
+            const auto x = .25F * static_cast<float>(std::sin(6.28318530718 * 6400 * time));
+            duck.detect(keys);
+            const auto out = duck.process(1, 0, {x, -x});
+            expect(near(out.left, -out.right), "Full-band duck preserves stereo balance");
+            expect(near(duck.process(2, 0, {x, x}).left, x), "Full-band duck respects zero routing");
+            const auto treble = duck.process(3, 0, {x, x});
+            if (time >= .1 && time < .34)
+                distant.add(x, x, treble.left, treble.right);
+            if (time > .14 && time < .18)
+                dip.add(x, -x, out.left, out.right);
+            if (time > .30 && time < .34)
+                hold.add(x, -x, out.left, out.right);
+            if (time > .9)
+                tail.add(x, -x, out.left, out.right);
+        }
+        expect(distant.dry > 0 && std::abs(distant.wet / distant.dry - 1) < .01,
+               "Unrelated treble at nominal depth stays within one percent of dry energy");
+        expect(dip.reductionDb() > 35 && dip.reductionDb() < 45, "Maximum controls give deep broadband ducking");
+        expect(hold.reductionDb() > 25 && tail.reductionDb() < .1F, "Max tension holds then fully releases");
+    }
+
+    // Monitoring and tape playback share attenuation but not their filter memory.
+    duck.prepare(48000);
+    loop_rigger::core::SidechainSettings monitor;
+    monitor.depth[1] = {1, 0, 0, 0};
+    monitor.enabled[2] = false;
+    duck.configure(monitor);
+    const StereoFrame dryPad{.25F, -.25F};
+    for (int i = 0; i < 4800; ++i) {
+        LooperSidechain::Keys keys{};
+        keys[0].left = .4F;
+        duck.detect(keys);
+        expect(duck.monitorPads(1, dryPad).left == dryPad.left, "Pad monitoring starts dry");
+    }
+    monitor.monitorPads = true;
+    duck.configure(monitor);
+    for (int i = 0; i < 1024; ++i) {
+        LooperSidechain::Keys keys{};
+        keys[0].left = .4F;
+        duck.detect(keys);
+        const auto live = duck.monitorPads(1, dryPad);
+        const auto tape = duck.process(1, 0, dryPad);
+        expect(near(live.left, tape.left) && near(live.right, tape.right) && live.left < .03F,
+               "Live pads follow the destination without sharing tape cursors");
+        expect(duck.monitorPads(0, dryPad).left == dryPad.left, "Pads never duck on L1");
+        expect(duck.monitorPads(2, dryPad).left == dryPad.left && duck.process(2, 0, dryPad).left == dryPad.left,
+               "Bypassed destination leaves pads and tapes dry");
+    }
+
+    // Same frequency, different source tapes and receiving banks.
+    const auto recovery = [&](float decay, float tension) {
+        duck.prepare(48000);
+        loop_rigger::core::SidechainSettings params;
+        params.depth[1] = {1, 0, 0, 0};
+        params.depth[2] = {0, 1, 0, 0};
+        params.depth[3].fill(0);
+        params.decay[0] = decay;
+        params.tension[0] = tension;
+        duck.configure(params);
+        double energy = 0;
+        for (int i = 0; i < 14400; ++i) {
+            const auto x = .35F * static_cast<float>(std::sin(6.28318530718 * 800 * i / 48000));
+            LooperSidechain::Keys keys{};
+            if (i < 4800)
+                keys[0].left = x;
+            duck.detect(keys);
+            const auto wet = duck.process(1, 0, {x, x});
+            if (i >= 6000 && i < 9600)
+                energy += wet.left * wet.left;
+            if (i >= 4800) {
+                expect(near(duck.process(2, 0, {x, x}).left, x), "L3 ignores T1 when only T2 is routed");
+                expect(near(duck.process(3, 0, {x, x}).left, x), "Zero depth disables L4");
+            }
+        }
+        return energy;
+    };
+    expect(recovery(0, .8F) > recovery(1, .8F) * 1.2, "Higher decay prolongs the dip");
+    expect(std::abs(recovery(.6F, 0) - recovery(.6F, 1)) > .1, "Tension reshapes recovery");
+}
+
+void testSlowOverdubMonitor()
+{
+    loop_rigger::audio::LoopTapeEngine engine;
+    loop_rigger::audio::RealtimeAudioState state;
+    auto& track = state.loopers[0].tracks[0];
+    state.bpm = 120.F;
+    track.sampleLengthBars = 1;
+    track.state = loop_rigger::core::TrackState::Recording;
+    expect(engine.prepareRecording({0, 0, 1, 120.F, 8.0}), "Prepare for half-speed take");
+    engine.synchronize(state);
+    engine.processTrackSample(track, 0, 0, 0, {.2F, .2F}, 1.F);
+    track.state = loop_rigger::core::TrackState::Playing;
+    engine.synchronize(state);
+    state.bpm = 60.F;
+    track.overdub = true;
+    track.state = loop_rigger::core::TrackState::Recording;
+    engine.synchronize(state);
+    engine.processTrackSample(track, 0, 0, 0, {.4F, 0}, 1.F, {0, .4F});
+    const auto half = engine.processTrackSample(track, 0, 0, 1, {}, 1.F);
+    expect(near(half.left, .1F) && near(half.right, .1F), "No previous live mic or pad in slow monitor");
+    for (int i = 2; i < 32; ++i)
+        engine.processTrackSample(track, 0, 0, i, {}, 1.F);
+    const auto lap = engine.processTrackSample(track, 0, 0, 32, {}, 1.F);
+    expect(near(lap.left, .6F) && near(lap.right, .6F), "Both inputs play on next lap");
+}
+
+void testRecordPlaybackAndOverdub()
 {
     loop_rigger::audio::LoopTapeEngine engine;
     loop_rigger::audio::RealtimeAudioState state;
@@ -87,14 +291,19 @@ void testRecordPlaybackAndOverwrite()
     auto frame = engine.processTrackSample(track, 0, 0, 0, {0.25F, -0.25F}, 1.0F);
     expect(near(frame.left, 0.25F) && near(frame.right, -0.25F), "first pass should record input");
     engine.processTrackSample(track, 0, 0, 1, {0.3F, -0.3F}, 1.0F);
+    engine.processTrackSample(track, 0, 0, 2, {0.4F, 0.4F}, 1.0F);
+    engine.synchronize(state);
+    engine.processTrackSample(track, 0, 0, 18, {}, 1.0F);
 
     track.state = loop_rigger::core::TrackState::Playing;
     engine.synchronize(state);
     frame = engine.processTrackSample(track, 0, 0, 0, {}, 1.0F);
     expect(near(frame.left, 0.25F) && near(frame.right, -0.25F), "playback should return recorded input");
 
+    frame = engine.processTrackSample(track, 0, 0, 18, {}, 1.0F);
+    expect(near(frame.left, 0) && near(frame.right, 0), "First recording still overwrites on wrap");
+    track.overdub = true;
     track.state = loop_rigger::core::TrackState::Recording;
-    expect(engine.prepareRecording({0, 0, 1, 60.0F, 4.0}), "replacement take should prepare");
     loop_rigger::audio::RollingInputBuffer history;
     expect(history.prepare(32), "Prepare a full cycle of silent history");
     const float silence[16]{};
@@ -102,22 +311,32 @@ void testRecordPlaybackAndOverwrite()
     history.pushBlock(silence, silence, 16);
     engine.synchronize(state, {&history, 16, 16, 1.0F});
     frame = engine.processTrackSample(track, 0, 0, 16, {0.5F, 0.25F}, 1.0F);
-    expect(near(frame.left, 0.5F) && near(frame.right, 0.25F), "Monitor should exclude the old pass");
+    expect(near(frame.left, 0.75F) && near(frame.right, 0.F), "Monitor mixes tape and microphone");
     track.state = loop_rigger::core::TrackState::Playing;
     engine.synchronize(state);
     frame = engine.processTrackSample(track, 0, 0, 16, {}, 1.0F);
-    expect(near(frame.left, 0.5F) && near(frame.right, 0.25F), "New take replaces old audio");
+    expect(near(frame.left, 0.75F) && near(frame.right, 0.F), "Overdub adds both channels");
     frame = engine.processTrackSample(track, 0, 0, 17, {}, 1.0F);
     expect(near(frame.left, 0.3F), "Unvisited tape must survive a partial take");
     track.state = loop_rigger::core::TrackState::Recording;
     engine.synchronize(state);
-    engine.processTrackSample(track, 0, 0, 32, {}, 1.0F, {0.6F, 0.6F});
+    frame = engine.processTrackSample(track, 0, 0, 32, {}, 1.0F, {0.6F, 0.6F});
+    expect(near(frame.left, .75F) && near(frame.right, 0), "Pad is monitored only via direct path");
     frame = engine.processTrackSample(track, 0, 0, 48, {}, 1.0F);
-    expect(near(frame.left, 0) && near(frame.right, 0), "Next pass should not monitor previous audio");
+    expect(near(frame.left, 1) && near(frame.right, .6F), "Overdub persists across wraps with bounded peaks");
     track.state = loop_rigger::core::TrackState::Playing;
     engine.synchronize(state);
     frame = engine.processTrackSample(track, 0, 0, 64, {}, 1.0F);
-    expect(near(frame.left, 0) && near(frame.right, 0), "Silence must erase a pad on wrap");
+    expect(near(frame.left, 1) && near(frame.right, .6F), "Silence preserves overdub");
+    track.overdub = false;
+    track.state = loop_rigger::core::TrackState::Recording;
+    engine.synchronize(state);
+    frame = engine.processTrackSample(track, 0, 0, 80, {}, 1.F);
+    expect(near(frame.left, 0) && near(frame.right, 0), "Replace excludes existing audio");
+    track.state = loop_rigger::core::TrackState::Playing;
+    engine.synchronize(state);
+    frame = engine.processTrackSample(track, 0, 0, 96, {}, 1.F);
+    expect(near(frame.left, 0) && near(frame.right, 0), "Replace erases visited cells");
 }
 
 void testDifferentLengthStartsCleanTape()
@@ -184,6 +403,7 @@ void testTempoChangesPreservePhaseAndChangeSpeed()
     expect(engine.transportBeats(0, 4.0) == 0, "Hard restart clears the grid offset");
     expect(engine.telemetry(0).tracks[0][0].positionSamples == 0, "Restart resets tempo history");
     state.bpm = 120.0F;
+    track.overdub = true;
     track.state = loop_rigger::core::TrackState::Recording;
     engine.synchronize(state);
     for (int i = 0; i < 8; ++i)
@@ -191,8 +411,11 @@ void testTempoChangesPreservePhaseAndChangeSpeed()
     track.state = loop_rigger::core::TrackState::Playing;
     state.bpm = 60.0F;
     engine.synchronize(state, {nullptr, 8});
-    for (int i = 8; i < 24; ++i)
-        expect(near(engine.processTrackSample(track, 0, 0, i, {}, 1.0F).left, 0.25F), "Fast overwrite must not leave holes");
+    for (int i = 8; i < 24; ++i) {
+        const auto expected = i == 8 ? 1.0F : i == 23 ? 0.65F : 0.25F;
+        expect(near(engine.processTrackSample(track, 0, 0, i, {}, 1.0F).left, expected),
+               "Fast overdub adds once per tape cell without holes");
+    }
 }
 
 void testRealtimePathDoesNotManageMemory()
@@ -407,7 +630,7 @@ void testPadRecording()
     }
     expect(crossings == 28, "Octave doubles 55 Hz to 110 Hz even with pitch effect dry");
     std::array<float, 8> signatures{};
-    for (int source = 0; source < 16; ++source) {
+    for (int source = 0; source < 24; ++source) {
         manual.prepare(48000);
         manual.trigger(source % 8, source / 8);
         double x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0, energy = 0;
@@ -426,11 +649,28 @@ void testPadRecording()
             energy += z*z;
         }
         const auto level = 10 * std::log10(energy / 28800);
-        if (source >= 8)
+        if (source >= 16)
+            expect(level > -22.1 && level < -20.9, "Kick bank target -21 dB with up to 1 dB peak allowance");
+        else if (source >= 8)
             expect(std::abs(level + 18.5) < .3, "Bass bank loudness");
         else
             expect(level > -24 && level < -21, "Percussion level with peak-limited trims");
     }
+    for (int pad = 0; pad < 8; ++pad) {
+        manual.prepare(48000);
+        copy.prepare(48000);
+        manual.trigger(pad, 2);
+        copy.triggerRepeat(pad, 2);
+        for (int frame = 0; frame < 2048; ++frame) {
+            const auto sample = manual.next();
+            expect(near(sample, copy.next(1.F)), "Pr.3 repeat matches live kick");
+            signatures[pad] += sample * sample;
+        }
+        expect(signatures[pad] > 1, "Kick must be audible");
+        for (int prior = 0; prior < pad; ++prior)
+            expect(!near(signatures[pad], signatures[prior]), "Kick attacks differ");
+    }
+    signatures.fill(0);
     for (int pad = 0; pad < 8; ++pad) {
         manual.prepare(48000);
         copy.prepare(48000);
@@ -563,7 +803,9 @@ int main()
         const int repeat = static_cast<int>(std::round(bar / divisor));
         expect(near(tape.processTrackSample(track, 0, 0, repeat, {}, 1.0F).left, 0.5F), "Repeat on fractional boundary");
     }
-    testRecordPlaybackAndOverwrite();
+    testLooperSidechain();
+    testSlowOverdubMonitor();
+    testRecordPlaybackAndOverdub();
     testDifferentLengthStartsCleanTape();
     testTempoChangesPreservePhaseAndChangeSpeed();
     testRealtimePathDoesNotManageMemory();

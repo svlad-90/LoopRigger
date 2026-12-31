@@ -28,7 +28,7 @@ constexpr int kTopFxParameters = 4;
 constexpr int kRemixerModes = 24;
 constexpr int kAnimationSlots = 8;
 constexpr int kPresetSlots = 8;
-constexpr int kSidechainParameters = 8;
+constexpr int kSidechainParameters = 3 * kTracksPerLooper;
 constexpr float kMinTempoBpm = 80.0F;
 constexpr float kMaxTempoBpm = 180.0F;
 constexpr float kDefaultTempoBpm = 124.0F;
@@ -84,12 +84,32 @@ struct TrackStateData {
     bool heldMute = false;
     bool isMuted() const noexcept { return volume == 0.0F; }
     TrackState state = TrackState::Empty;
+    bool overdub = false;
     double sampleLengthBars = 1;
     float volume = kNominalLoopVolume;
     float pan = 0.5F;
     bool inverted = false;
     bool selected = false;
     bool resampleSource = false;
+};
+
+struct SidechainSettings {
+    using Levels = std::array<float, kTracksPerLooper>;
+    std::array<Levels, kLoopers> depth{};
+    std::array<bool, kLoopers> enabled{};
+    bool monitorPads = false;
+    Levels decay{};
+    Levels tension{};
+
+    SidechainSettings() noexcept
+    {
+        enabled.fill(true);
+        enabled[0] = false;
+        for (int l = 1; l < kLoopers; ++l)
+            depth[l].fill(.1F);
+        decay.fill(.6F);
+        tension.fill(.8F);
+    }
 };
 
 struct LooperState {
@@ -157,7 +177,7 @@ struct SamplerState {
     PadScale scale;
     int activePad = -1;
     int activeBank = 0;
-    static constexpr int factoryBanks = 2;
+    static constexpr int factoryBanks = 3;
     int bank = 0;
     std::array<std::array<bool, kSamplerSlots>, kPresetSlots - 2> cleared{};
     std::array<SamplerSlotState, kSamplerSlots> slots{};
@@ -183,12 +203,12 @@ struct YaeltexSurfaceState {
     int selectedRemixerMode = 0;
     int selectedAnimationSlot = 0;
     int selectedPresetSlot = 2;
-    std::array<float, kSidechainParameters> sidechainParameters{};
 };
 
 struct EngineState {
     InputControllerState mic;
     InputControllerState synth;
+    SidechainSettings sidechain;
     std::array<LooperState, kLoopers> loopers{};
     TransportState transport;
     RoutingState routing;
@@ -199,6 +219,7 @@ struct EngineState {
     int selectedLooper = 0;
     double selectedSampleLengthBars = 1.0 / kBeatsPerBar;
     ResampleMode resampleMode = ResampleMode::Off;
+    bool overdubEnabled = false;
     std::vector<std::string> eventLog;
 };
 

@@ -191,6 +191,8 @@ core::CommandType parseCommandType(const std::string& value)
     if (value == "start_resample_all_loopers") {
         return core::CommandType::StartResampleAllLoopers;
     }
+    if (value == "toggle_overdub")
+        return core::CommandType::ToggleOverdub;
     if (value == "stop_resampling") {
         return core::CommandType::StopResampling;
     }

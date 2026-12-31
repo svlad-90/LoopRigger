@@ -155,7 +155,10 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
                             && (all || (&looper == &bank && (!explicitSelection || source.selected)));
                 track.selected = false;
             }
-            track.sampleLengthBars = state_.selectedSampleLengthBars;
+            track.overdub = state_.overdubEnabled && track.state == TrackState::Playing
+                && state_.resampleMode == ResampleMode::Off;
+            if (!track.overdub)
+                track.sampleLengthBars = state_.selectedSampleLengthBars;
             track.state = state_.resampleMode == ResampleMode::Off ? TrackState::Recording : TrackState::Resampling;
             appendEvent("track started: L" + std::to_string(state_.selectedLooper + 1) + " T" + std::to_string(trackIndex + 1) + " as " + toString(track.state));
         }
@@ -400,19 +403,43 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         appendEvent("animation slot: " + std::to_string(state_.yaeltex.selectedAnimationSlot + 1));
         break;
     case CommandType::TriggerPresetSlot:
+        // L1 is the key. Its sidechain controls must not edit any destination.
+        if (state_.selectedLooper == 0 && (command.index == 0 || command.index == 1))
+            break;
+        if (command.index == 0) {
+            auto& enabled = state_.sidechain.enabled[state_.selectedLooper];
+            enabled = !enabled;
+            appendEvent("looper sidechain: " + std::to_string(enabled));
+            break;
+        }
+        if (command.index == 1) {
+            state_.sidechain.monitorPads = !state_.sidechain.monitorPads;
+            appendEvent("pad sidechain monitor: " + std::to_string(state_.sidechain.monitorPads));
+            break;
+        }
         state_.yaeltex.selectedPresetSlot = clampIndex(command.index, kPresetSlots);
-        if (state_.yaeltex.selectedPresetSlot >= 1) {
+        {
             auto& sampler = state_.sampler;
-            sampler.bank = state_.yaeltex.selectedPresetSlot == 1 ? 0 : state_.yaeltex.selectedPresetSlot - 2;
+            sampler.bank = state_.yaeltex.selectedPresetSlot - 2;
             for (int i = 0; i < kSamplerSlots; ++i)
                 sampler.slots[i].loaded = sampler.bank < SamplerState::factoryBanks && !sampler.cleared[sampler.bank][i];
         }
         appendEvent("preset slot: " + std::to_string(state_.yaeltex.selectedPresetSlot + 1));
         break;
     case CommandType::SetSidechainParameter: {
+        if (state_.selectedLooper == 0)
+            break;
         const auto parameter = clampIndex(command.index, kSidechainParameters);
-        state_.yaeltex.sidechainParameters[parameter] = clampLevel(command.value);
-        appendEvent("sidechain parameter " + std::to_string(parameter + 1) + ": " + std::to_string(state_.yaeltex.sidechainParameters[parameter]));
+        const auto track = parameter % kTracksPerLooper;
+        const auto level = clampLevel(command.value);
+        if (parameter < kTracksPerLooper) {
+            state_.sidechain.depth[state_.selectedLooper][track] = level;
+        } else if (parameter < 2 * kTracksPerLooper) {
+            state_.sidechain.decay[track] = level;
+        } else {
+            state_.sidechain.tension[track] = level;
+        }
+        appendEvent("sidechain parameter " + std::to_string(parameter + 1) + ": " + std::to_string(level));
         break;
     }
     case CommandType::SetTopFxParameter: {
@@ -465,10 +492,19 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             ? ResampleMode::SelectedLooper : ResampleMode::AllLoopers;
         const bool disarm = state_.resampleMode == mode;
         stopOtherRecordings(-1, -1);
+        state_.overdubEnabled = false;
         state_.resampleMode = disarm ? ResampleMode::Off : mode;
         appendEvent("resample mode: " + toString(state_.resampleMode));
         break;
     }
+    case CommandType::ToggleOverdub:
+        if (state_.resampleMode != ResampleMode::Off) {
+            handle(ControllerCommand{command.controller, CommandType::StopResampling});
+        } else {
+            state_.overdubEnabled = !state_.overdubEnabled;
+            appendEvent(state_.overdubEnabled ? "overdub" : "replace");
+        }
+        break;
     case CommandType::StopResampling:
         if (state_.resampleMode != ResampleMode::Off)
             stopOtherRecordings(-1, -1);

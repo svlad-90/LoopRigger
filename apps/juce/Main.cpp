@@ -8,6 +8,7 @@
 #include "loop_rigger/audio/HostGraphRuntime.h"
 #include "loop_rigger/audio/HostGraphSpec.h"
 #include "loop_rigger/audio/LoopTapeEngine.h"
+#include "loop_rigger/audio/LooperSidechain.h"
 #include "loop_rigger/audio/BarPosition.h"
 #include "loop_rigger/audio/RealtimeStateQueue.h"
 #include "loop_rigger/audio/RealtimeTelemetryQueue.h"
@@ -512,6 +513,7 @@ private:
     };
 
     struct WidgetVisualState {
+        bool ringOff = false;
         bool clearHighlight = false;
         WidgetVisualState(bool isHover = false, bool isDown = false, bool isActive = false, bool hasControlValue = false, float controlValue = 0.0F)
             : hover(isHover), down(isDown), active(isActive), hasValue(hasControlValue), value(controlValue)
@@ -971,6 +973,13 @@ private:
         repaintLayoutWidget(layoutHoverWidget_);
     }
 
+    bool inactiveSidechainControl(const juce::String& id) const
+    {
+        return engine_.state().selectedLooper == 0
+            && (id == "preset_on_off" || id == "preset_default"
+                || id.startsWith("sidechain_stash_t") || id.startsWith("sidechain_decay_t"));
+    }
+
     void handleLayoutMouseDown(const juce::MouseEvent& event)
     {
         if (!layout_.has_value()) {
@@ -981,6 +990,8 @@ private:
         grabKeyboardFocus();
         const auto* control = findLayoutControlAt(event.position);
         setLayoutHover(control);
+        if (control && inactiveSidechainControl(control->id))
+            control = nullptr;
         layoutDownWidget_ = control != nullptr ? control->id : juce::String();
         if (control == nullptr) {
             layoutDragElement_.clear();
@@ -1009,6 +1020,12 @@ private:
         } else if (auto* mutableControl = findControl(control->id.toStdString())) {
             layoutDragElement_ = element != nullptr ? juce::String(element->id) : juce::String();
             layoutDragStartPosition_ = event.position;
+            if (mutableControl->id.startsWith("sidechain_decay_t")) {
+                mutableControl->showPan = event.mods.isShiftDown();
+                const auto t = suffixNumber(mutableControl->id, "sidechain_decay_t") - 1;
+                const auto& sc = engine_.state().sidechain;
+                mutableControl->value = mutableControl->showPan ? sc.tension[t] : sc.decay[t];
+            }
             layoutDragStartValue_ = mutableControl->value;
             if (element != nullptr
                 && (element->shape == SurfaceElementShape::Fader || element->shape == SurfaceElementShape::Joystick)) {
@@ -1346,6 +1363,10 @@ private:
         }
         // One-shot pads use the press timer only; loaded slots stay available between hits.
 
+        if (id == "preset_on_off")
+            return state.sidechain.enabled[state.selectedLooper];
+        if (id == "preset_default")
+            return state.sidechain.enabled[state.selectedLooper] && state.sidechain.monitorPads;
         const char* presetSlotIds[] = {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"};
         for (int slot = 0; slot < loop_rigger::core::kPresetSlots; ++slot) {
             if (id == presetSlotIds[slot]) {
@@ -1368,6 +1389,12 @@ private:
         const auto& id = control.id;
         if (const auto* gesture = clearFor(id))
             return gesture->led();
+        if ((id == "preset_on_off" || id == "preset_default") && !state.sidechain.enabled[state.selectedLooper])
+            return 0;
+        if (id == "preset_on_off" || id == "preset_default")
+            return isEngineActive(control) ? 37 : 1;
+        if (id == "bottom_record" && state.resampleMode == loop_rigger::core::ResampleMode::Off)
+            return state.overdubEnabled ? 13 : 120;
         if (const auto key = suffixNumber(id, "top_grid_"); key > 0) {
             const auto selected = state.yaeltex.selectedClockDivision;
             if (selected < 0)
@@ -1411,6 +1438,9 @@ private:
             if (track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
                 const auto trackState = state.loopers[state.selectedLooper].tracks[track - 1].state;
                 if (trackState == loop_rigger::core::TrackState::Recording || trackState == loop_rigger::core::TrackState::Resampling) {
+                    if (trackState == loop_rigger::core::TrackState::Recording
+                        && state.loopers[state.selectedLooper].tracks[track - 1].overdub)
+                        return 13;
                     return palette.red;
                 }
                 return trackState == loop_rigger::core::TrackState::Playing ? palette.green : palette.off;
@@ -1507,9 +1537,9 @@ private:
             setVisualValue(visual, state.centerFx.joysticks[joystick - 1]);
             visual.valueX = visual.value;
         } else if (const auto track = suffixNumber(id, "sidechain_stash_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
-            setVisualValue(visual, state.yaeltex.sidechainParameters[track - 1]);
+            setVisualValue(visual, state.sidechain.depth[state.selectedLooper][track - 1]);
         } else if (const auto track = suffixNumber(id, "sidechain_decay_t"); track > 0 && track <= loop_rigger::core::kTracksPerLooper) {
-            setVisualValue(visual, state.yaeltex.sidechainParameters[track + 3]);
+            setVisualValue(visual, control.showPan ? state.sidechain.tension[track - 1] : state.sidechain.decay[track - 1]);
         } else if (id == "master_tempo") {
             setVisualValue(visual, loop_rigger::core::tempoPosition(state.transport.bpm));
         } else if (id == "master_pitch_shift") {
@@ -1545,6 +1575,10 @@ private:
             state.down = control->component != nullptr ? control->component->isMouseButtonDown() : layoutDownWidget_ == control->id;
             state.active = control->buttonLatched || control->activeUntilMs > juce::Time::getMillisecondCounterHiRes();
             state.active = state.active || isEngineActive(*control);
+            if (control->id.startsWith("sidechain_stash_t") || control->id.startsWith("sidechain_decay_t")) {
+                const auto& engineState = engine_.state();
+                state.ringOff = !engineState.sidechain.enabled[engineState.selectedLooper];
+            }
             if (const auto* gesture = clearFor(control->id))
                 state.active = state.clearHighlight = gesture->led() != loop_rigger::control::ClearLooperGesture::idle;
             if (kind_ == SurfaceKind::Yaeltex && control->type == WidgetType::Knob && state.active) {
@@ -1573,7 +1607,9 @@ private:
                         state.accent = juce::Colour(0xffffac16);
                 }
                 const auto& palette = control->feedback->palette;
-                if (control->id.startsWith("top_grid_") || control->id.startsWith("remixer_mode_"))
+                if (control->id == "preset_on_off" || control->id == "preset_default")
+                    state.active = ledValue != 0;
+                else if (control->id.startsWith("top_grid_") || control->id.startsWith("remixer_mode_"))
                     state.active = ledValue != palette.off;
                 else
                     state.active = state.active || (ledValue != palette.off && ledValue != palette.dim);
@@ -2037,7 +2073,7 @@ private:
     void drawKnob(juce::Graphics& graphics, int centreX, int centreY, int radius, const juce::String& label, WidgetVisualState state = WidgetVisualState())
     {
         graphics.setColour(juce::Colour(0xffd8d8d8));
-        for (int tick = 0; tick < 19; ++tick) {
+        for (int tick = 0; !state.ringOff && tick < 19; ++tick) {
             const auto angle = juce::MathConstants<float>::pi * (0.72F + static_cast<float>(tick) * 1.56F / 18.0F);
             const auto inner = static_cast<float>(radius + 9);
             const auto outer = static_cast<float>(radius + 18);
@@ -2536,9 +2572,13 @@ public:
             }
             return {bound, false};
         }
+        if (inactiveSidechainControl(widgetEvent.widgetId))
+            return {bound, false};
         if (auto* control = findControl(widgetEvent.widgetId)) {
             control->showPan = command->type == loop_rigger::core::CommandType::SetTrackPan
-                || command->type == loop_rigger::core::CommandType::SetLooperPan;
+                || command->type == loop_rigger::core::CommandType::SetLooperPan
+                || (command->type == loop_rigger::core::CommandType::SetSidechainParameter
+                    && command->index >= 2 * loop_rigger::core::kTracksPerLooper);
             control->activeUntilMs = juce::Time::getMillisecondCounterHiRes() + 140.0;
         }
         return {bound, applyCommand(widgetEvent, command.value())};
@@ -2563,8 +2603,13 @@ public:
 private:
     void dispatch(const WidgetEvent& event)
     {
-        const auto command = mapper_.mapWidget(event);
+        auto command = mapper_.mapWidget(event);
         if (command.has_value()) {
+            if (command->type == loop_rigger::core::CommandType::SetSidechainParameter
+                && command->index >= loop_rigger::core::kTracksPerLooper) {
+                if (const auto* control = findControl(event.widgetId); control && control->showPan)
+                    command->index += loop_rigger::core::kTracksPerLooper;
+            }
             applyCommand(event, command.value());
         }
     }
@@ -2596,7 +2641,7 @@ private:
     bool applyCommand(const WidgetEvent& event, const loop_rigger::core::ControllerCommand& command)
     {
         using Command = loop_rigger::core::CommandType;
-        if (command.type == Command::StopResampling && event.widgetId == "bottom_record") {
+        if (command.type == Command::ToggleOverdub && event.widgetId == "bottom_record") {
             for (const auto& bank : engine_.state().loopers)
                 for (const auto& track : bank.tracks)
                     if (track.state == loop_rigger::core::TrackState::Resampling)
@@ -2652,6 +2697,13 @@ private:
         }
     }
 
+    void repaintSidechainControls()
+    {
+        repaintIds({"preset_on_off", "preset_default"});
+        repaintNumberedIds("sidechain_stash_t", 1, loop_rigger::core::kTracksPerLooper);
+        repaintNumberedIds("sidechain_decay_t", 1, loop_rigger::core::kTracksPerLooper);
+    }
+
     void repaintSelectedTrackControls()
     {
         repaintNumberedIds("record_t", 1, loop_rigger::core::kTracksPerLooper);
@@ -2674,6 +2726,7 @@ private:
             repaintNumberedIds("page_", 1, loop_rigger::core::kInputPresetPages);
             return;
         case CommandType::SelectLooper:
+            repaintSidechainControls();
             repaintNumberedIds("looper_", 1, loop_rigger::core::kLoopers);
             repaintSelectedTrackControls();
             return;
@@ -2768,6 +2821,10 @@ private:
             repaintNumberedIds("animation_", 1, loop_rigger::core::kAnimationSlots);
             return;
         case CommandType::TriggerPresetSlot:
+            if (command.index < 2) {
+                repaintSidechainControls();
+                return;
+            }
             repaintNumberedIds("sampler_slot_", 1, loop_rigger::core::kSamplerSlots);
             repaintIds({"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"});
             return;
@@ -2779,6 +2836,7 @@ private:
             return;
         case CommandType::StartResampleSelectedLooper:
         case CommandType::StartResampleAllLoopers:
+        case CommandType::ToggleOverdub:
         case CommandType::StopResampling:
             repaintIds({"resample_selected", "resample_all"});
             repaintSelectedTrackControls();
@@ -3195,6 +3253,84 @@ std::unique_ptr<ProfileSurfaceComponent> makeProfileSurface(
     std::function<void()> afterCommand = {},
     const loop_rigger::audio::RealtimeTelemetry* telemetry = nullptr);
 
+// UI thread only. Keep all destinations on the same timeline when the player changes banks.
+class SidechainHistory final : public juce::Component {
+public:
+    void push(const loop_rigger::audio::RealtimeTelemetry& packet)
+    {
+        auto& point = history_[cursor_];
+        point.peaks = packet.sidechainKeys;
+        for (std::size_t i = 0; i < point.cuts.size(); ++i)
+            point.cuts[i] = packet.sidechainEnergy[i].reductionDb();
+        cursor_ = (cursor_ + 1) % history_.size();
+    }
+
+    void refresh(int selected, bool running)
+    {
+        if (!running && running_)
+            history_ = {};
+        if (running || running_ != running || selected_ != selected)
+            repaint();
+        selected_ = selected;
+        running_ = running;
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        if (!running_ || getWidth() < 150)
+            return;
+        auto area = getLocalBounds().toFloat().reduced(3.F, 2.F);
+        const auto labels = area.removeFromLeft(85.F);
+        const auto keyArea = area.removeFromTop(area.getHeight() * .56F);
+        area.removeFromTop(3.F);
+        const auto laneHeight = keyArea.getHeight() / loop_rigger::core::kTracksPerLooper;
+        const auto step = area.getWidth() / static_cast<float>(history_.size());
+        g.setFont(juce::Font(juce::FontOptions(12.F, juce::Font::bold)));
+        g.setColour(juce::Colour(0xff47d8ed));
+        g.drawText("L1   T1-T4", labels.withHeight(keyArea.getHeight()), juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xffffb320));
+        const auto latest = (cursor_ + history_.size() - 1) % history_.size();
+        const auto caption = selected_ == 0 ? juce::String("L1   dry")
+            : "L" + juce::String(selected_ + 1) + "   " + juce::String(0.F - history_[latest].cuts[selected_ - 1], 1) + " dB";
+        g.drawText(caption, labels.withY(area.getY()).withHeight(area.getHeight()), juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xff162329));
+        g.fillRect(keyArea);
+        g.fillRect(area);
+        for (int i = 1; i < 6; ++i) {
+            const auto x = area.getX() + i * area.getWidth() / 6;
+            g.setColour(juce::Colour(0xff304047));
+            g.drawVerticalLine(juce::roundToInt(x), keyArea.getY(), area.getBottom());
+        }
+        for (std::size_t i = 0; i < history_.size(); ++i) {
+            const auto& point = history_[(cursor_ + i) % history_.size()];
+            const auto x = area.getX() + static_cast<float>(i) * step;
+            for (std::size_t t = 0; t < point.peaks.size(); ++t) {
+                const auto y = keyArea.getY() + (static_cast<float>(t) + .5F) * laneHeight;
+                const auto h = .46F * laneHeight * std::sqrt(std::min(1.F, point.peaks[t]));
+                g.setColour(juce::Colour(t % 2 == 0 ? 0xff45e2fa : 0xff69b8ff));
+                if (h > 0)
+                    g.fillRect(x, y - h, step + .1F, 2 * h);
+            }
+            if (selected_ > 0) {
+                const auto db = point.cuts[selected_ - 1];
+                g.setColour(juce::Colour(0xffffb320));
+                if (db > .01F)
+                    g.fillRect(x, area.getY(), step + .1F, area.getHeight() * std::sqrt(std::min(1.F, db / 48.F)));
+            }
+        }
+    }
+
+private:
+    struct Point {
+        std::array<float, loop_rigger::core::kTracksPerLooper> peaks{};
+        std::array<float, loop_rigger::core::kLoopers - 1> cuts{};
+    };
+    std::array<Point, 180> history_{};
+    std::size_t cursor_ = 0;
+    int selected_ = 0;
+    bool running_ = false;
+};
+
 class ProductComponent final : public juce::AudioAppComponent,
                                private juce::Timer,
                                private juce::AsyncUpdater {
@@ -3207,17 +3343,22 @@ public:
             triggerAsyncUpdate();
         });
 
-        title_.setText("LiveLooping host", juce::dontSendNotification);
+        title_.setText("LiveLooping host     Pads dry", juce::dontSendNotification);
         title_.setFont(juce::Font(juce::FontOptions(18.0F, juce::Font::bold)));
         title_.setColour(juce::Label::textColourId, juce::Colours::white);
         addAndMakeVisible(title_);
+        addAndMakeVisible(duckMeter_);
+        addAndMakeVisible(duckHistory_);
+        duckMeter_.setFont(juce::Font(juce::FontOptions(14.F, juce::Font::bold)));
+        duckMeter_.setJustificationType(juce::Justification::centredLeft);
+        duckMeter_.setTooltip("L1 key and L2-L4 gain reduction. Vol above 70% adds full-band ducking. Graph: 0 to -48 dB.");
 
         setupToggle(audioEnabled_, "Audio", true);
         setupToggle(loop1Enabled_, "Looper 1", true, false);
         setupToggle(loop2Enabled_, "Looper 2", true, false);
         setupToggle(loop3Enabled_, "Looper 3", true, false);
         setupToggle(loop4Enabled_, "Looper 4", true, false);
-        setupToggle(sidechainEnabled_, "Sidechain", true);
+        setupToggle(sidechainEnabled_, "Sidechain", loop_rigger::audio::LooperSidechain::defaultEnabled);
         setupToggle(resampleEnabled_, "Resample all", false);
         resampleEnabled_.onClick = [this] {
             if (!audioStateQueue_.canPush())
@@ -3322,7 +3463,10 @@ public:
     void resized() override
     {
         auto bounds = getLocalBounds().reduced(12);
-        title_.setBounds(bounds.removeFromTop(26));
+        auto heading = bounds.removeFromTop(66);
+        duckHistory_.setBounds(heading.removeFromRight(juce::jmax(0, heading.getWidth() - 470)));
+        title_.setBounds(heading.removeFromTop(28));
+        duckMeter_.setBounds(heading);
 
         auto controls = bounds.removeFromTop(72);
         auto row = controls.removeFromTop(32);
@@ -3420,6 +3564,7 @@ public:
         sampleCounter_.store(0);
         lastAudioBlockSamples_ = 0;
         loopTapeEngine_.reset();
+        looperSidechain_.prepare(sampleRate);
         pads_.prepare(sampleRate);
         padDistortion_.prepare(sampleRate);
         audioStateQueue_.reset();
@@ -3427,6 +3572,7 @@ public:
         droppedAudioStates_.store(0);
         droppedTelemetry_.store(0);
         latestTelemetry_ = {};
+        duckMeterWindow_ = {};
         telemetryPublishAccumulator_ = 0;
         realtimeAudioState_ = makeRealtimeAudioState(engine_.state());
         loopTapeEngine_.synchronize(realtimeAudioState_);
@@ -3503,15 +3649,6 @@ private:
         const auto attack = std::min(1.0, local / 0.02);
         const auto release = std::min(1.0, (lengthBeats - local) / 0.08);
         return static_cast<float>(std::max(0.0, std::min(attack, release)));
-    }
-
-    static float duck(double beatPosition)
-    {
-        const auto local = std::fmod(beatPosition + 64.0, 1.0);
-        if (local > 0.34) {
-            return 1.0F;
-        }
-        return static_cast<float>(0.38 + 0.62 * local / 0.34);
     }
 
     static float smoothGain(float current, float target, double sampleRate)
@@ -3663,6 +3800,7 @@ private:
         while (midiBridge_->popInput(event)) {
             ++midiReceived_;
             const auto previousClearLed = yaeltexSurface_->clearLeds();
+            recordDiagnostic_.clear();
             const auto result = yaeltexSurface_->dispatchMidi(event);
             juce::String ringStatus;
             if (event.type == loop_rigger::control::MidiMessageType::ControlChange && event.channel == 2
@@ -3693,7 +3831,8 @@ private:
                 + juce::String(event.channel + 1)
                 + (event.type == loop_rigger::control::MidiMessageType::ControlChange ? " CC " : " Note ")
                 + juce::String(event.number) + " value " + juce::String(event.value)
-                + (result.commandApplied ? " applied" : result.bound ? " bound/no command" : " unbound") + ringStatus);
+                + (result.commandApplied ? " applied" : result.bound ? " bound/no command" : " unbound")
+                + ringStatus + recordDiagnostic_);
             if (result.bound) {
                 ++midiBound_;
             } else {
@@ -3706,7 +3845,7 @@ private:
         }
     }
 
-    static constexpr std::array<int, 12> scaleCCs_{116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133};
+    static constexpr std::array<int, 14> scaleCCs_{156, 157, 116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133};
     std::array<int, scaleCCs_.size()> scaleLedSent_{};
     std::size_t scaleSync_ = 0;
 
@@ -3747,6 +3886,16 @@ private:
             syncEncoder(16 + i, tracks[i].volume, tracks[i].pan);
         for (int i = 0; i < loop_rigger::core::kLoopers; ++i)
             syncEncoder(24 + i, state.loopers[i].volume, state.loopers[i].pan);
+        const bool showSidechain = state.sidechain.enabled[state.selectedLooper];
+        for (int t = 0; t < loop_rigger::core::kTracksPerLooper; ++t) {
+            const auto send = [&](int channel, int cc, float v) {
+                snapshot.push_back({{loop_rigger::control::MidiMessageType::ControlChange, channel, cc},
+                                    showSidechain ? juce::roundToInt(127.F * v) : 0});
+            };
+            send(0, 20 + t, state.sidechain.depth[state.selectedLooper][t]);
+            send(0, 28 + t, state.sidechain.decay[t]);
+            send(2, 28 + t, state.sidechain.tension[t]);
+        }
         auto changes = midiFeedbackDiff_.changes(snapshot);
         // One paced pass after the initial LED burst. Always read current state.
         if (timerTick && scaleSync_ < scaleCCs_.size()) {
@@ -4625,6 +4774,12 @@ private:
         audioRepeatOffset_.store(static_cast<int>(std::floor(repeater_.markerOffset(firstBeat - gridStart) * 32.0 + 1.0e-7))
                                  % (128 / std::max(1, loop_rigger::audio::Repeater::hitsPerBar(state.repeaterDivision))));
         pads_.setPitch(state.samplerPitch, state.samplerPitchMix);
+        const bool duck = sidechainValue_.load() && state.transportPlaying;
+        if (!duck && duckingActive_)
+            looperSidechain_.reset();
+        if (duck)
+            looperSidechain_.configure(state.sidechain);
+        duckingActive_ = duck;
         for (int sample = 0; sample < samples; ++sample) {
             const auto absoluteSample = start + sample;
             const auto beat = firstBeat + sample * beatsPerSample;
@@ -4635,14 +4790,12 @@ private:
             }
             const auto raw = pads_.next(state.repeaterGain);
             const auto instrument = state.mixPad(padDistortion_.process(raw, state.samplerDrive, state.samplerMix));
-            if (sampler != nullptr) {
-                addToBlock(*sampler, sample, instrument.left, instrument.right);
-            }
-            const auto sidechain = sidechainValue_.load() ? duck(beat) : 1.0F;
+            loop_rigger::audio::LooperSidechain::Keys keys{};
             loop_rigger::audio::StereoFrame bounce{};
 
             for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
                 const auto& looperState = state.loopers[looper];
+                loop_rigger::audio::StereoFrame drySum{}, wetSum{};
                 for (int track = 0; track < loop_rigger::core::kTracksPerLooper; ++track) {
                     auto* block = trackBuffers[looper][track];
                     if (block == nullptr) {
@@ -4680,15 +4833,24 @@ private:
                         left = -left;
                         right = -right;
                     }
-                    if (looper == 1 || looper == 2) {
-                        left *= sidechain;
-                        right *= sidechain;
-                    }
                     left *= trackGains_[looper][track];
                     right *= trackGains_[looper][track];
                     const auto pan = juce::jlimit(0.0F, 1.0F, trackState.pan);
                     const auto trackFrame = loop_rigger::audio::balanceTrack({left, right}, pan);
-                    const auto balanced = loop_rigger::audio::balanceTrack(trackFrame, looperState.pan);
+                    auto balanced = loop_rigger::audio::balanceTrack(trackFrame, looperState.pan);
+                    if (looper == 0) {
+                        keys[track] = balanced;
+                        const auto peak = std::max(std::abs(balanced.left), std::abs(balanced.right));
+                        auto& trackPeak = duckMeterWindow_.sidechainKeys[track];
+                        trackPeak = std::max(trackPeak, peak);
+                        duckMeterWindow_.sidechainSourcePeak = std::max(duckMeterWindow_.sidechainSourcePeak, peak);
+                    } else if (duck) {
+                        drySum.left += balanced.left;
+                        drySum.right += balanced.right;
+                        balanced = looperSidechain_.process(looper, track, balanced);
+                        wetSum.left += balanced.left;
+                        wetSum.right += balanced.right;
+                    }
                     if (trackState.resampleSource && audible) {
                         const auto source = loop_rigger::audio::resampleFrame(state.resampleMode, trackState, tapeFrame, balanced);
                         bounce.left += source.left;
@@ -4696,6 +4858,22 @@ private:
                     }
                     addToBlock(*block, sample, balanced.left, balanced.right);
                 }
+                // L1 keys are ready for this frame. Keep the tape input dry and
+                // use the destination's envelope only on the separate live monitor.
+                if (looper == state.selectedLooper && sampler != nullptr) {
+                    const auto monitor = duck ? looperSidechain_.monitorPads(looper, instrument) : instrument;
+                    addToBlock(*sampler, sample, monitor.left, monitor.right);
+                    if (duck && looper > 0 && state.sidechain.monitorPads) {
+                        drySum.left += instrument.left;
+                        drySum.right += instrument.right;
+                        wetSum.left += monitor.left;
+                        wetSum.right += monitor.right;
+                    }
+                }
+                if (duck && looper == 0)
+                    looperSidechain_.detect(keys);
+                else if (duck)
+                    duckMeterWindow_.sidechainEnergy[looper - 1].add(drySum.left, drySum.right, wetSum.left, wetSum.right);
             }
             if (destinationLooper >= 0) {
                 loopTapeEngine_.processTrackSample(state.loopers[destinationLooper].tracks[destinationTrack],
@@ -4709,6 +4887,7 @@ private:
         drainMidiInput();
         publishMidiFeedback(true);
         drainRealtimeTelemetry();
+        updateDuckMeter();
         const auto now = juce::Time::getMillisecondCounter();
         if (now - lastMidiScan_ >= 2000U) {
             lastMidiScan_ = now;
@@ -4788,31 +4967,53 @@ private:
 
     bool prepareRecordingForCommand(const loop_rigger::core::ControllerCommand& command)
     {
+        const auto& state = engine_.state();
+        const bool record = command.type == loop_rigger::core::CommandType::ToggleTrackRecording;
+        if (record)
+            recordDiagnostic_ = " L" + juce::String(state.selectedLooper + 1) + " T" + juce::String(command.index + 1)
+                + " " + juce::String(loop_rigger::core::toString(state.resampleMode));
         if (!audioStateQueue_.canPush()) {
+            if (record)
+                recordDiagnostic_ += " audio queue full";
             return false;
         }
-        if (command.type != loop_rigger::core::CommandType::ToggleTrackRecording) {
+        if (!record) {
             return true;
         }
 
-        const auto& state = engine_.state();
         const auto looper = juce::jlimit(0, loop_rigger::core::kLoopers - 1, state.selectedLooper);
         const auto track = engine_.recordingTarget(command.index);
-        if (track < 0)
+        if (track < 0) {
+            const auto& tracks = state.loopers[looper].tracks;
+            if (std::any_of(tracks.begin(), tracks.end(), [](const auto& t) {
+                    return t.state == loop_rigger::core::TrackState::Resampling;
+                }))
+                recordDiagnostic_ += " another track is resampling";
+            else if (command.index >= 0 && command.index < loop_rigger::core::kTracksPerLooper
+                     && tracks[command.index].state != loop_rigger::core::TrackState::Empty)
+                recordDiagnostic_ += " destination occupied";
+            else
+                recordDiagnostic_ += " no audible playing source";
             return false;
+        }
         const auto current = state.loopers[looper].tracks[track].state;
         if (current == loop_rigger::core::TrackState::Recording
             || current == loop_rigger::core::TrackState::Resampling) {
             return true;
         }
 
-        return loopTapeEngine_.prepareRecording({
+        if (current == loop_rigger::core::TrackState::Playing && state.overdubEnabled)
+            return true;
+        const auto prepared = loopTapeEngine_.prepareRecording({
             looper,
             track,
             state.selectedSampleLengthBars,
             state.transport.bpm,
             sampleRate_.load()
         });
+        if (!prepared)
+            recordDiagnostic_ += " tape preparation failed, sample rate " + juce::String(sampleRate_.load());
+        return prepared;
     }
 
     static loop_rigger::audio::RealtimeAudioState makeRealtimeAudioState(
@@ -4835,6 +5036,8 @@ private:
         result.repeaterBank = state.yaeltex.repeaterBank;
         result.repeatAnchorGeneration = state.yaeltex.repeatAnchorGeneration;
         result.repeaterGain = state.yaeltex.topFxParameters[0];
+        result.selectedLooper = state.selectedLooper;
+        result.sidechain = state.sidechain;
         result.resampleMode = state.resampleMode;
         for (int looper = 0; looper < loop_rigger::core::kLoopers; ++looper) {
             const auto& sourceLooper = state.loopers[looper];
@@ -4847,6 +5050,7 @@ private:
                 const auto& sourceTrack = sourceLooper.tracks[track];
                 auto& targetTrack = targetLooper.tracks[track];
                 targetTrack.state = sourceTrack.state;
+                targetTrack.overdub = sourceTrack.overdub;
                 targetTrack.resampleSource = sourceTrack.resampleSource;
                 targetTrack.sampleLengthBars = sourceTrack.sampleLengthBars;
                 targetTrack.volume = sourceTrack.volume;
@@ -4895,6 +5099,50 @@ private:
         }
     }
 
+    void updateDuckMeter()
+    {
+        const auto active = sidechainEnabled_.getToggleState() && audioEnabled_.getToggleState()
+            && engine_.state().transport.playing && runtime_.errors.empty();
+        const auto& sc = engine_.state().sidechain;
+        const auto selected = engine_.state().selectedLooper;
+        const bool monitoring = active && sc.monitorPads && sc.enabled[selected];
+        const juce::String caption = monitoring
+            ? "LiveLooping host     Pads -> L" + juce::String(selected + 1)
+            : juce::String("LiveLooping host     Pads dry");
+        if (caption != title_.getText())
+            title_.setText(caption, juce::dontSendNotification);
+        duckHistory_.refresh(engine_.state().selectedLooper, audioEnabled_.getToggleState()
+            && engine_.state().transport.playing && runtime_.errors.empty());
+        juce::String display = "SC OFF";
+        bool reducing = false;
+        if (active) {
+            const auto peak = latestTelemetry_.sidechainSourcePeak;
+            display = peak > .0001F ? "SC   L1  " + juce::String(juce::Decibels::gainToDecibels(peak), 1) + " dBFS"
+                                    : "SC   L1  silent";
+            for (std::size_t i = 0; i < duckHold_.size(); ++i) {
+                const auto& e = latestTelemetry_.sidechainEnergy[i];
+                if (!sc.enabled[i + 1]) {
+                    duckHold_[i] = 0;
+                    display += "     L" + juce::String(static_cast<int>(i + 2)) + "  off";
+                    continue;
+                }
+                const auto db = e.reductionDb();
+                duckHold_[i] = std::max({0.F, db, duckHold_[i] - .5F});
+                reducing |= duckHold_[i] >= .1F;
+                display += "     L" + juce::String(static_cast<int>(i + 2)) + "  "
+                    + (duckHold_[i] >= .1F ? "-" + juce::String(duckHold_[i], 1) + " dB" : juce::String("0 dB"));
+            }
+        } else {
+            duckHold_.fill(0);
+            if (sidechainEnabled_.getToggleState())
+                display = "SC   idle";
+        }
+        if (duckMeter_.getText() != display) {
+            duckMeter_.setColour(juce::Label::textColourId, juce::Colour(reducing ? 0xffffb320 : 0xffa4afb1));
+            duckMeter_.setText(display, juce::dontSendNotification);
+        }
+    }
+
     void publishRealtimeTelemetry(int processedSamples) noexcept
     {
         const auto beats = loopTapeEngine_.transportBeats(sampleCounter_.load(), sampleRate_.load());
@@ -4906,6 +5154,10 @@ private:
         }
         telemetryPublishAccumulator_ %= interval;
         auto telemetry = loopTapeEngine_.telemetry(sampleCounter_.load());
+        telemetry.sidechainKeys = duckMeterWindow_.sidechainKeys;
+        telemetry.sidechainSourcePeak = duckMeterWindow_.sidechainSourcePeak;
+        telemetry.sidechainEnergy = duckMeterWindow_.sidechainEnergy;
+        duckMeterWindow_ = {};
         if (!telemetryQueue_.push(telemetry)) {
             droppedTelemetry_.fetch_add(1);
         }
@@ -4915,6 +5167,7 @@ private:
     {
         loop_rigger::audio::RealtimeTelemetry next;
         while (telemetryQueue_.pop(next)) {
+            duckHistory_.push(next);
             latestTelemetry_ = next;
         }
     }
@@ -4923,12 +5176,18 @@ private:
     loop_rigger::audio::HostGraphRuntime runtime_;
     loop_rigger::audio::HostGraphBuffers buffers_;
     loop_rigger::audio::LoopTapeEngine loopTapeEngine_;
+    loop_rigger::audio::LooperSidechain looperSidechain_;
+    bool duckingActive_ = false;
     loop_rigger::audio::RealtimeStateQueue audioStateQueue_;
     loop_rigger::audio::RealtimeAudioState realtimeAudioState_;
     loop_rigger::audio::RealtimeTelemetryQueue telemetryQueue_;
     loop_rigger::audio::RealtimeTelemetry latestTelemetry_;
     loop_rigger::audio::RollingInputBuffer inputCapture_;
     std::unique_ptr<loop_rigger::midi_io::MidiDeviceBridge> midiBridge_ = loop_rigger::midi_io::makeJuceMidiDeviceBridge();
+    loop_rigger::audio::RealtimeTelemetry duckMeterWindow_;
+    std::array<float, loop_rigger::core::kLoopers - 1> duckHold_{};
+    SidechainHistory duckHistory_;
+    juce::Label duckMeter_;
     juce::Label title_;
     juce::ToggleButton audioEnabled_;
     juce::ToggleButton loop1Enabled_;
@@ -4961,7 +5220,7 @@ private:
     std::atomic<bool> loop2Value_{true};
     std::atomic<bool> loop3Value_{true};
     std::atomic<bool> loop4Value_{true};
-    std::atomic<bool> sidechainValue_{true};
+    std::atomic<bool> sidechainValue_{loop_rigger::audio::LooperSidechain::defaultEnabled};
     std::atomic<float> masterGainValue_{0.7F};
     std::atomic<float> audioPeak_{0.0F};
     std::atomic<float> inputPeak_{0.0F};
@@ -4974,6 +5233,7 @@ private:
     bool midiAuto_ = true;
     juce::uint32 lastMidiScan_ = 0;
     std::string activeOutput_;
+    juce::String recordDiagnostic_;
     std::deque<juce::String> midiHistory_;
     int midiBound_ = 0;
     int midiCommands_ = 0;

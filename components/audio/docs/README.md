@@ -8,8 +8,8 @@ Current scope:
 - deterministic offline block-processing smoke support;
 - block peak/RMS measurement helpers;
 - fixed-length loop tapes, record/play transitions, and destructive recording
-  that replaces each visited frame (including silence) through the
-  narrow `LoopTapeEngine` API;
+  by default. Overdub on a playing tape adds input at the current phase
+  without resizing it. The write mode stays fixed throughout each take;
 - allocation-free input capture with bounded history through
   `RollingInputBuffer`, prepared before audio starts;
 - ordered message-to-audio state transfer through the bounded lock-free

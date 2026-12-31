@@ -8,6 +8,7 @@
 namespace loop_rigger::audio {
 
 struct TrackAudioState {
+    bool overdub = false;
     core::TrackState state = core::TrackState::Empty;
     double sampleLengthBars = 1;
     float volume = core::kNominalLoopVolume;
@@ -62,6 +63,8 @@ inline StereoFrame resampleFrame(core::ResampleMode mode, const TrackAudioState&
 }
 
 struct RealtimeAudioState {
+    core::SidechainSettings sidechain;
+    int selectedLooper = 0;
     int repeaterDivision = -1;
     int repeaterSlot = -1;
     int repeaterBank = 0;
