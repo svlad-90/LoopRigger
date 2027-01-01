@@ -3401,18 +3401,8 @@ public:
         };
         addAndMakeVisible(midiSettingsButton_);
 
-        masterGain_.setSliderStyle(juce::Slider::LinearHorizontal);
-        masterGain_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 20);
-        masterGain_.setRange(0.0, 1.0, 0.01);
-        masterGain_.setValue(0.7, juce::dontSendNotification);
-        masterGain_.onValueChange = [this] {
-            masterGainValue_.store(static_cast<float>(masterGain_.getValue()));
-        };
-        addAndMakeVisible(masterGain_);
-
-        masterGainLabel_.setText("Master", juce::dontSendNotification);
-        masterGainLabel_.setColour(juce::Label::textColourId, juce::Colours::white);
-        addAndMakeVisible(masterGainLabel_);
+        setupLevel(inputLevel_, "Input");
+        setupLevel(outputLevel_, "Output");
 
         tempo_.setSliderStyle(juce::Slider::LinearHorizontal);
         tempo_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 72, 20);
@@ -3498,9 +3488,14 @@ public:
         barBounds_ = row.removeFromLeft(juce::jmin(760, row.getWidth())).reduced(0, 1);
 
         row = controls.removeFromTop(32);
-        masterGainLabel_.setBounds(row.removeFromLeft(70));
-        masterGain_.setBounds(row.removeFromLeft(260));
-        row.removeFromLeft(16);
+        const auto width = juce::jlimit(190, 300, (row.getWidth() - 416) / 2);
+        for (auto* level : {&inputLevel_, &outputLevel_}) {
+            auto strip = row.removeFromLeft(width);
+            level->label.setBounds(strip.removeFromLeft(58));
+            level->mute.setBounds(strip.removeFromRight(66));
+            level->slider.setBounds(strip);
+            row.removeFromLeft(8);
+        }
         tempoLabel_.setBounds(row.removeFromLeft(46));
         tempo_.setBounds(row.removeFromLeft(230));
         row.removeFromLeft(16);
@@ -3608,6 +3603,7 @@ public:
             return;
         }
 
+        output->applyGain(bufferToFill.startSample, bufferToFill.numSamples, inputLevel_.gain.load());
         captureInputBlock(*output, bufferToFill.startSample, bufferToFill.numSamples);
         output->clear(bufferToFill.startSample, bufferToFill.numSamples);
         consumeAudioStateUpdates(sampleCounter_.load(), lastAudioBlockSamples_);
@@ -3624,8 +3620,8 @@ public:
         const auto result = loop_rigger::audio::processHostGraphRuntime(runtime_, buffers_);
 
         const auto* master = loop_rigger::audio::findNodeBuffer(buffers_, runtime_, "master");
+        const auto gain = outputLevel_.gain.load();
         if (master != nullptr && master->size() >= 2) {
-            const auto gain = masterGainValue_.load();
             const auto samples = std::min(bufferToFill.numSamples, static_cast<int>((*master)[0].size()));
             for (int sample = 0; sample < samples; ++sample) {
                 output->setSample(0, bufferToFill.startSample + sample, clamp((*master)[0][static_cast<std::size_t>(sample)] * gain));
@@ -3635,7 +3631,7 @@ public:
             }
             audioPeak_.store(result.masterPeak * gain);
         }
-        addDirectRecordingMonitor(*output, bufferToFill.startSample, bufferToFill.numSamples, engineState, masterGainValue_.load());
+        addDirectRecordingMonitor(*output, bufferToFill.startSample, bufferToFill.numSamples, engineState, gain);
 
         if (engineState.transportPlaying) {
             sampleCounter_.fetch_add(bufferToFill.numSamples);
@@ -4833,11 +4829,11 @@ private:
                     if (trackState.state == loop_rigger::core::TrackState::Resampling)
                         continue;
                     const auto playing = transportGain > 0.0F && isPlayableTrack(trackState.state);
-                        && !(looper == 0 && playing)
                     const auto audible = playing && !looperState.muted && !trackState.muted;
                     const auto targetGain = audible ? loop_rigger::audio::loopPlaybackGain(looperState.volume, trackState.volume) : 0.0F;
                     trackGains_[looper][track] = smoothGain(trackGains_[looper][track], targetGain, rate);
                     if (trackGains_[looper][track] <= 0.0001F
+                        && !(looper == 0 && playing)
                         && trackState.state != loop_rigger::core::TrackState::Recording
                         && trackState.state != loop_rigger::core::TrackState::Resampling) {
                         continue;
@@ -5231,8 +5227,34 @@ private:
     juce::ToggleButton resampleEnabled_;
     juce::TextButton audioSettingsButton_;
     juce::TextButton midiSettingsButton_;
-    juce::Label masterGainLabel_;
-    juce::Slider masterGain_;
+    struct Level {
+        juce::Label label;
+        juce::Slider slider;
+        juce::ToggleButton mute{"Mute"};
+        std::atomic<float> gain;
+        explicit Level(float initial) : gain(initial) {}
+    };
+
+    void setupLevel(Level& level, const juce::String& name)
+    {
+        level.label.setText(name, juce::dontSendNotification);
+        level.label.setColour(juce::Label::textColourId, juce::Colours::white);
+        level.slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        level.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 46, 20);
+        level.slider.setRange(0.0, 1.0, 0.01);
+        level.slider.setValue(level.gain.load(), juce::dontSendNotification);
+        level.mute.setColour(juce::ToggleButton::tickColourId, juce::Colours::orange);
+        level.mute.setTitle(name + " mute");
+        level.slider.setTitle(name + " gain");
+        level.slider.onValueChange = level.mute.onClick = [&level] {
+            level.gain.store(level.mute.getToggleState() ? 0.0F : static_cast<float>(level.slider.getValue()));
+        };
+        addAndMakeVisible(level.label);
+        addAndMakeVisible(level.slider);
+        addAndMakeVisible(level.mute);
+    }
+
+    Level inputLevel_{1.0F}, outputLevel_{0.7F};
     juce::Label tempoLabel_;
     juce::Rectangle<int> barBounds_;
     int currentSixteenth_ = -1;
@@ -5254,7 +5276,6 @@ private:
     std::atomic<bool> loop3Value_{true};
     std::atomic<bool> loop4Value_{true};
     std::atomic<bool> sidechainValue_{loop_rigger::audio::LooperSidechain::defaultEnabled};
-    std::atomic<float> masterGainValue_{0.7F};
     std::atomic<float> audioPeak_{0.0F};
     std::atomic<float> inputPeak_{0.0F};
     std::atomic<int> droppedAudioStates_{0};
