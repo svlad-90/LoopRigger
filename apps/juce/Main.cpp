@@ -4832,10 +4832,9 @@ private:
                     // The armed tape is a sink only. Sources are already monitored.
                     if (trackState.state == loop_rigger::core::TrackState::Resampling)
                         continue;
-                    const auto audible = transportGain > 0.0F
-                        && isPlayableTrack(trackState.state)
-                        && !looperState.muted
-                        && !trackState.muted;
+                    const auto playing = transportGain > 0.0F && isPlayableTrack(trackState.state);
+                        && !(looper == 0 && playing)
+                    const auto audible = playing && !looperState.muted && !trackState.muted;
                     const auto targetGain = audible ? loop_rigger::audio::loopPlaybackGain(looperState.volume, trackState.volume) : 0.0F;
                     trackGains_[looper][track] = smoothGain(trackGains_[looper][track], targetGain, rate);
                     if (trackGains_[looper][track] <= 0.0001F
@@ -4865,8 +4864,9 @@ private:
                     const auto trackFrame = loop_rigger::audio::balanceTrack({left, right}, pan);
                     auto balanced = loop_rigger::audio::balanceTrack(trackFrame, looperState.pan);
                     if (looper == 0) {
-                        keys[track] = balanced;
-                        const auto peak = std::max(std::abs(balanced.left), std::abs(balanced.right));
+                        const auto key = loop_rigger::audio::sidechainKey(tapeFrame, looperState, track);
+                        keys[track] = key;
+                        const auto peak = std::max(std::abs(key.left), std::abs(key.right));
                         auto& trackPeak = duckMeterWindow_.sidechainKeys[track];
                         trackPeak = std::max(trackPeak, peak);
                         duckMeterWindow_.sidechainSourcePeak = std::max(duckMeterWindow_.sidechainSourcePeak, peak);

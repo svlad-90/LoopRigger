@@ -197,6 +197,7 @@ void testLooperSidechain()
     duck.prepare(48000);
     loop_rigger::core::SidechainSettings monitor;
     monitor.depth[1] = {1, 0, 0, 0};
+    monitor.monitorPads = false;
     monitor.enabled[2] = false;
     duck.configure(monitor);
     const StereoFrame dryPad{.25F, -.25F};
@@ -204,7 +205,7 @@ void testLooperSidechain()
         LooperSidechain::Keys keys{};
         keys[0].left = .4F;
         duck.detect(keys);
-        expect(duck.monitorPads(1, dryPad).left == dryPad.left, "Pad monitoring starts dry");
+        expect(duck.monitorPads(1, dryPad).left == dryPad.left, "Disabled monitoring keeps pads dry");
     }
     monitor.monitorPads = true;
     duck.configure(monitor);

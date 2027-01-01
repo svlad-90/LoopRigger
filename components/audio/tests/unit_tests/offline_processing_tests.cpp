@@ -411,6 +411,13 @@ void testHostGraphProcessorMixesDefaultRuntimeRoutes()
     expect(nearlyEqual(loopPlaybackGain(0.5F, 1.0F), 0.5F), "Half volume must halve playback gain");
     const auto frame = balanceTrack({gain, gain}, track.pan);
     expect(nearlyEqual(frame.left, 1.0F) && nearlyEqual(frame.right, 1.0F), "Default playback should preserve both channels");
+    auto source = looper;
+    source.tracks[0].volume = 0;
+    source.tracks[0].muted = true;
+    expect(sidechainKey({.5F, .25F}, source, 0).left == .5F, "Muted track still keys sidechain");
+    source.volume = 0;
+    source.muted = true;
+    expect(sidechainKey({.5F, .25F}, source, 0).right == .25F, "Muted looper still keys sidechain");
     expect(nearlyEqual(loopPlaybackGain(0, track.volume), 0.0F), "Zero fader should still silence playback");
     const auto live = buildHostGraphRuntime(makeDefaultLiveLoopingGraphSpec());
     auto liveBuffers = makeHostGraphBuffers(live, {2, 4});

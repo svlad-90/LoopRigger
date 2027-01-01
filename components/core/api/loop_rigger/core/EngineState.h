@@ -97,7 +97,7 @@ struct SidechainSettings {
     using Levels = std::array<float, kTracksPerLooper>;
     std::array<Levels, kLoopers> depth{};
     std::array<bool, kLoopers> enabled{};
-    bool monitorPads = false;
+    bool monitorPads = true;
     Levels decay{};
     Levels tension{};
 

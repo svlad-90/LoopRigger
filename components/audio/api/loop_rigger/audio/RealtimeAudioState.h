@@ -48,6 +48,15 @@ inline StereoFrame balanceTrack(StereoFrame frame, float pan) noexcept
     return frame;
 }
 
+// The detector follows the tape, independent of both playback faders.
+inline StereoFrame sidechainKey(StereoFrame tape, const LooperAudioState& bank, int index) noexcept
+{
+    const auto& track = bank.tracks[index];
+    if (track.inverted != bank.inverted)
+        tape = {-tape.left, -tape.right};
+    return balanceTrack(balanceTrack(tape, track.pan), bank.pan);
+}
+
 // Local takes pass through their original looper strip again on playback.
 inline StereoFrame resampleFrame(core::ResampleMode mode, const TrackAudioState& track,
                                  StereoFrame tape, StereoFrame monitor) noexcept

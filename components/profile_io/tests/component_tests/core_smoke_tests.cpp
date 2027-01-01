@@ -600,12 +600,12 @@ void checkYaeltexButtons(const MidiMapper& mapper)
         pads.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 4));
         pads.handle(*onOff);
         pads.handle(*monitor);
-        expect(!state.sidechain.enabled[0] && !state.sidechain.monitorPads, "L1 remains the dry source");
+        expect(!state.sidechain.enabled[0] && state.sidechain.monitorPads, "L1 stays dry with pad monitoring enabled");
         pads.handle(yaeltexCommand(CommandType::SelectLooper, 1));
-        pads.handle(*monitor);
+        expect(state.sidechain.enabled[1] && state.sidechain.monitorPads, "L2 monitors pads at startup");
         pads.handle(*onOff);
         expect(state.sidechain.monitorPads && !state.sidechain.enabled[1] && state.sidechain.enabled[2],
-               "Default arms monitoring and On/Off bypasses L2 alone");
+               "On/Off bypasses L2 alone");
         pads.handle(yaeltexCommand(CommandType::SelectLooper, 0));
         pads.handle(*monitor);
         expect(state.sidechain.monitorPads, "L1 cannot disarm monitoring for other loopers");
