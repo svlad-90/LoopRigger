@@ -540,11 +540,40 @@ void checkYaeltexButtons(const MidiMapper& mapper)
         arp.handle(*down);
         arp.handle(yaeltexCommand(CommandType::StopTransport));
         expect(!state.sampler.randomHeld, "Stop clears the held arp");
+        expect(!mapper.mapMidi({MidiMessageType::ControlChange, 1, 2, 127})
+               && !mapper.mapMidi({MidiMessageType::ControlChange, 1, 2, 0}), "Extra 3 must not toggle the sequencer");
+        const auto extra = mapper.mapMidi({MidiMessageType::ControlChange, 1, 1, 127});
+        expect(extra && extra->type == CommandType::TriggerRemixerMacro && extra->index == 6
+               && !mapper.mapMidi({MidiMessageType::ControlChange, 1, 1, 0}), "Extra 2 toggles on press only");
+        if (extra) {
+            arp.handle(*down);
+            const auto generation = state.sampler.randomGeneration;
+            arp.handle(*extra);
+            arp.handle(*arpRelease);
+            expect(state.sampler.toggleMode && state.sampler.randomHeld && state.sampler.randomGeneration == generation,
+                   "Extra 2 latches a held phrase in place");
+            arp.handle(yaeltexCommand(CommandType::TriggerPresetSlot, 3));
+            arp.handle(yaeltexCommand(CommandType::TriggerSamplerSlot, 2));
+            expect(state.sampler.sequencePad == 4 && state.sampler.sequenceBank == 0
+                   && state.sampler.activePad == 2 && state.sampler.activeBank == 1, "Live hits cannot steal the phrase");
+            arp.handle(*down);
+            arp.handle(*arpRelease);
+            expect(!state.sampler.randomHeld, "Second toggle press stops playback");
+            arp.handle(*down);
+            arp.handle(*arpRelease);
+            expect(state.sampler.randomHeld && state.sampler.sequencePad == 2 && state.sampler.sequenceBank == 1,
+                   "Next phrase takes the newly selected pad");
+            arp.handle(*extra);
+            arp.handle(*down);
+            arp.handle(*arpRelease);
+            expect(!state.sampler.randomHeld && !state.sampler.toggleMode, "Hold takes over and ends on release");
+        }
     }
+    expect(arp.state().sampler.arpBeats == .25, "Sequencer starts at a quarter beat");
     arp.handle(yaeltexCommand(CommandType::SelectSampleLength, 8));
     arp.handle(yaeltexCommand(CommandType::ToggleExtraMute));
-    arp.handle(yaeltexCommand(CommandType::SelectFractionalLength, 1));
-    expect(arp.state().selectedSampleLengthBars == 2 && arp.state().sampler.arpBeats == .25,
+    arp.handle(yaeltexCommand(CommandType::SelectFractionalLength, 0));
+    expect(arp.state().selectedSampleLengthBars == 2 && arp.state().sampler.arpBeats == .5,
            "Extra edits sequencer interval independently");
     arp.handle(yaeltexCommand(CommandType::TriggerRemixerMode, 8));
     expect(arp.state().sampler.sequence.size == 1, "Degree appended");
@@ -928,7 +957,7 @@ void checkYaeltexButtons(const MidiMapper& mapper)
         expect(key != widgets.end() && key->feedback && key->feedback->midi.channel == channel
                && key->feedback->midi.number == numbers[i], "Scale LED matches physical key");
     }
-    expect(addresses.size() == 127, "Yaeltex button count: " + std::to_string(addresses.size()));
+    expect(addresses.size() == 128, "Yaeltex button count: " + std::to_string(addresses.size()));
 }
 
 void testYaeltexMapping()

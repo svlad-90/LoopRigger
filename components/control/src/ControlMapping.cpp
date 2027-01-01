@@ -682,7 +682,10 @@ ControllerProfile makeYaeltexLiveLoopingProfile()
     const char* remixerMacroLabels[] = {"FREEZE\ncurrent", "Drop", "Extra", "SEQ REC", "RESET\ncurrent", "RESET\nall", "Extra 2", "STOP\nSEQ REC"};
     for (int macro = 0; macro < 8; ++macro) {
         profile.widgets.push_back(button(remixerMacroIds[macro], remixerMacroLabels[macro], "remixer_macro", macro / 4, macro % 4));
-        profile.bindings.push_back(widgetBinding(remixerMacroIds[macro], CommandType::TriggerRemixerMacro, macro));
+        if (macro == 6)
+            profile.bindings.push_back(midiBinding(remixerMacroIds[macro], MidiMessageType::ControlChange, 1, 1, CommandType::TriggerRemixerMacro, macro));
+        else
+            profile.bindings.push_back(widgetBinding(remixerMacroIds[macro], CommandType::TriggerRemixerMacro, macro));
     }
 
     const char* remixerModeLabels[] = {
@@ -929,6 +932,7 @@ void enrichYaeltexLiveLoopingFeedback(ControllerProfile& profile)
         40,
         FeedbackRole::Momentary,
         momentaryPalette);
+    setFeedback(profile, "remixer_extra_2", 1, 1, FeedbackRole::Selection, selectedPalette);
     for (int mode = 0; mode < kRemixerModes; ++mode) {
         const auto address = remixerAddresses[mode];
         if (address >= 0)

@@ -2363,6 +2363,11 @@
       "command": {
         "type": "trigger_remixer_macro",
         "index": 6
+      },
+      "midi": {
+        "type": "control_change",
+        "channel": 1,
+        "number": 1
       }
     },
     {

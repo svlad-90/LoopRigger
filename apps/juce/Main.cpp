@@ -1369,6 +1369,8 @@ private:
 
         if (id == "preset_on_off")
             return state.sidechain.enabled[state.selectedLooper];
+        if (id == "remixer_extra_2")
+            return state.sampler.toggleMode;
         if (id == "preset_default")
             return state.sidechain.enabled[state.selectedLooper] && state.sidechain.monitorPads;
         const char* presetSlotIds[] = {"preset_on_off", "preset_default", "preset_pr1", "preset_pr2", "preset_pr3", "preset_pr4", "preset_pr5", "preset_pr6"};
@@ -1393,6 +1395,8 @@ private:
         const auto& id = control.id;
         if (const auto* gesture = clearFor(id))
             return gesture->led();
+        if (id == "remixer_extra_2")
+            return state.sampler.toggleMode ? 13 : 120;
         if ((id == "preset_on_off" || id == "preset_default") && !state.sidechain.enabled[state.selectedLooper])
             return 0;
         if (id == "preset_on_off" || id == "preset_default")
@@ -1416,7 +1420,7 @@ private:
             if (mode == 19)
                 return state.sampler.sequence.size ? 13 : 120;
             if (mode - 1 == loop_rigger::core::kRandInScaleMode)
-                return state.sampler.randomHeld ? 37 : 120;
+                return state.sampler.randomHeld ? (state.sampler.toggleMode ? 13 : 37) : 120;
             if (loop_rigger::core::PadScale::degree(mode - 1) >= 0)
                 return momentaryActive ? 37 : 120;
             if (mode == 6)
@@ -2864,6 +2868,9 @@ private:
         case CommandType::SetCenterFxParameter:
         case CommandType::SetCenterFxJoystick:
         case CommandType::TriggerRemixerMacro:
+            repaintWidget("remixer_mode_23");
+            repaintWidget(event.widgetId);
+            return;
         case CommandType::SetSidechainParameter:
         case CommandType::SetTopFxParameter:
         case CommandType::SetMasterParameter:
@@ -3857,7 +3864,7 @@ private:
         }
     }
 
-    static constexpr std::array<int, 16> scaleCCs_{134, 156, 157, 116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133, 135};
+    static constexpr std::array<int, 17> scaleCCs_{129, 134, 156, 157, 116, 117, 118, 119, 108, 109, 110, 111, 107, 131, 132, 133, 135};
     std::array<int, scaleCCs_.size()> scaleLedSent_{};
     std::size_t scaleSync_ = 0;
 
@@ -5056,8 +5063,8 @@ private:
         result.repeatAnchorGeneration = state.yaeltex.repeatAnchorGeneration;
         result.randomHeld = state.sampler.randomHeld;
         result.randomGeneration = state.sampler.randomGeneration;
-        result.scalePad = state.sampler.activePad;
-        result.scaleBank = state.sampler.activeBank;
+        result.scalePad = state.sampler.sequencePad;
+        result.scaleBank = state.sampler.sequenceBank;
         result.padScale = state.sampler.scale;
         result.arpBeats = state.sampler.arpBeats;
         result.sequence = state.sampler.sequence;

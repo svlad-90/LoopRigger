@@ -335,6 +335,7 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     case CommandType::StopTransport:
         state_.sampler.randomHeld = false;
+        state_.sampler.randDown = false;
         state_.yaeltex.selectedClockDivision = -1;
         state_.yaeltex.repeaterSlot = -1;
         state_.transport.playing = false;
@@ -378,18 +379,35 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
         break;
     }
     case CommandType::TriggerRemixerMacro:
+        if (command.index == 6) {
+            auto& sampler = state_.sampler;
+            sampler.toggleMode = !sampler.toggleMode;
+            break;
+        }
         appendEvent("remixer macro: " + std::to_string(command.index + 1));
         break;
     case CommandType::ReleaseRandInScale:
-        state_.sampler.randomHeld = false;
+        if (state_.sampler.randDown && !state_.sampler.toggleMode)
+            state_.sampler.randomHeld = false;
+        state_.sampler.randDown = false;
         break;
     case CommandType::TriggerRemixerMode: {
         auto& sampler = state_.sampler;
         auto& scale = sampler.scale;
         const auto mode = clampIndex(command.index, kRemixerModes);
         if (mode == kRandInScaleMode) {
-            if (!sampler.randomHeld)
-                ++sampler.randomGeneration;
+            if (sampler.randDown)
+                break;
+            sampler.randDown = true;
+            if (sampler.randomHeld) {
+                // In Hold, take over a latched phrase without restarting it.
+                if (sampler.toggleMode)
+                    sampler.randomHeld = false;
+                break;
+            }
+            ++sampler.randomGeneration;
+            sampler.sequencePad = sampler.activePad;
+            sampler.sequenceBank = sampler.activeBank;
             sampler.randomHeld = true;
             if (sampler.activePad >= 0)
                 state_.transport.playing = true;
@@ -412,9 +430,10 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             auto& seq = sampler.sequence;
             if (seq.size < seq.steps.size())
                 seq.steps[seq.size++] = step;
-            if (sampler.activePad >= 0) {
-                auto& pad = sampler.slots[sampler.activePad];
-                pad.triggerBank = sampler.activeBank;
+            const auto sound = sampler.randomHeld ? sampler.sequencePad : sampler.activePad;
+            if (sound >= 0) {
+                auto& pad = sampler.slots[sound];
+                pad.triggerBank = sampler.randomHeld ? sampler.sequenceBank : sampler.activeBank;
                 pad.semitones = scale.offset(step);
                 pad.playing = true;
                 ++pad.triggerCount;
@@ -494,8 +513,11 @@ void LiveLoopingEngine::handle(const ControllerCommand& command)
             state_.transport.playing = true;
         }
         state_.sampler.activePad = slot;
-        if (state_.sampler.randomHeld)
+        if (state_.sampler.randomHeld && state_.sampler.sequencePad < 0) {
+            state_.sampler.sequencePad = slot;
+            state_.sampler.sequenceBank = state_.sampler.bank;
             state_.transport.playing = true;
+        }
         state_.sampler.activeBank = state_.sampler.bank;
         state_.sampler.slots[slot].semitones = 0;
         state_.sampler.slots[slot].triggerBank = state_.sampler.bank;

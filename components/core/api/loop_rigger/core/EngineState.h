@@ -182,8 +182,12 @@ struct ScaleSequence {
 
 struct SamplerState {
     ScaleSequence sequence;
-    double arpBeats = 1;
+    double arpBeats = 0.25;
     bool randomHeld = false;
+    bool toggleMode = false;
+    bool randDown = false;
+    int sequencePad = -1;
+    int sequenceBank = 0;
     unsigned randomGeneration = 0;
     PadScale scale;
     int activePad = -1;

@@ -69,7 +69,7 @@ struct RealtimeAudioState {
     int scalePad = -1;
     int scaleBank = 0;
     core::PadScale padScale;
-    double arpBeats = 1;
+    double arpBeats = 0.25;
     core::SidechainSettings sidechain;
     int selectedLooper = 0;
     int repeaterDivision = -1;

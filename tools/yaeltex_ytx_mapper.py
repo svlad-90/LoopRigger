@@ -76,6 +76,7 @@ def mappings() -> list[HardwareMapping]:
     digital("transport_start", "start_transport", 0, 32)
     digital("reset_all", "reset_all", 0, 33)
     digital("transport_stop", "stop_recording", 0, 35)
+    digital("remixer_extra_2", "trigger_remixer_macro", 1, 1)
     digital("length_extra", "toggle_extra_mute", 0, 86)
     digital("reset_volume_pan", "reset_volume_pan", 0, 87)
     digital("bottom_record", "stop_resampling", 1, 36)
